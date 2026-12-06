@@ -2103,7 +2103,13 @@ def create_app():
     @admin_required
     def api_admin_bookings():
         bookings_list = get_all_bookings()
-        return jsonify([dict(b) for b in bookings_list])
+        result = []
+        for b in bookings_list:
+            d = dict(b)
+            _, pax = get_booking_by_pnr(d['pnr'])
+            d['passengers'] = [dict(p) for p in pax]
+            result.append(d)
+        return jsonify(result)
 
     @app.route('/api/admin/security/sessions', methods=['GET'])
     @admin_required

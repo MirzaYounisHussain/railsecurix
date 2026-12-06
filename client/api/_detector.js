@@ -534,6 +534,17 @@ export async function getAdminUsersAndDetection() {
   let users = [];
 
   if (supabase) {
+    let bookingCountByUserId = new Map();
+    try {
+      const { data: bRows } = await supabase.from('bookings').select('user_id');
+      if (Array.isArray(bRows)) {
+        for (const r of bRows) {
+          const key = String(r.user_id);
+          bookingCountByUserId.set(key, (bookingCountByUserId.get(key) || 0) + 1);
+        }
+      }
+    } catch {}
+
     try {
       const { data, error } = await supabase
         .from('users')
@@ -552,7 +563,7 @@ export async function getAdminUsersAndDetection() {
             role: u.role || 'user',
             createdAt: u.created_at || null,
             created_at: u.created_at || null,
-            totalBookings: 0,
+            totalBookings: bookingCountByUserId.get(String(u.id)) || 0,
             isBanned: banned,
             is_banned: banned ? 1 : 0,
             bannedReason: u.banned_reason || memBan?.bannedReason || '',

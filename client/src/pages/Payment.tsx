@@ -138,6 +138,8 @@ export const Payment: React.FC = () => {
         trainName: train.trainName,
         source: train.source,
         destination: train.destination,
+        sourceStation: train.sourceStation || train.source,
+        destStation: train.destStation || train.destination,
         departureTime: train.departureTime,
         arrivalTime: train.arrivalTime,
         travelClass: selectedClass,
@@ -146,6 +148,7 @@ export const Payment: React.FC = () => {
         status: status,
         availabilityStatus: status,
         fare: fare,
+        totalFare: grandTotal,
         contactMobile: state.mobileNumber || "6005706096",
         contactEmail: user?.email || "yo******@gmail.com",
         passengers: passengers.map((p, idx) => ({

@@ -276,9 +276,21 @@ export const api = {
   // Bookings & Payment
   async createBooking(payload: {
     trainId: string;
+    trainNumber?: string;
+    trainName?: string;
+    source?: string;
+    destination?: string;
+    sourceStation?: string;
+    destStation?: string;
+    departureTime?: string;
+    arrivalTime?: string;
     travelClass: string;
     travelDate: string;
     quota: string;
+    status?: string;
+    availabilityStatus?: string;
+    fare?: number;
+    totalFare?: number;
     contactMobile?: string;
     contactEmail?: string;
     passengers: Array<{ name: string; age: number; gender: string; berth?: string; seat?: string }>;
@@ -288,7 +300,9 @@ export const api = {
     bookingId: number;
     bookingRef: string;
     totalFare: number;
+    coach?: string;
     status: string;
+    chartStatus?: string;
     passengers: any[];
   }> {
     return request('/bookings/create', {
@@ -324,7 +338,7 @@ export const api = {
   },
 
   async getMyBookings(): Promise<any[]> {
-    return request('/bookings/my-bookings');
+    return request(`/bookings/my-bookings?_t=${Date.now()}`);
   },
 
   async getPNRStatus(pnr: string): Promise<any> {
@@ -376,7 +390,7 @@ export const api = {
   },
 
   async getAdminUsers(): Promise<any[]> {
-    return request('/admin/users');
+    return request(`/admin/users?_t=${Date.now()}`);
   },
 
   async getAdminDetectionStatus(): Promise<{
@@ -387,7 +401,7 @@ export const api = {
     bannedUsers: any[];
     logs: any[];
   }> {
-    return request('/admin/detection/status');
+    return request(`/admin/detection/status?_t=${Date.now()}`);
   },
 
   async toggleAdminDetection(enabled: boolean): Promise<{
@@ -419,7 +433,7 @@ export const api = {
   },
 
   async getAdminBookings(): Promise<any[]> {
-    return request('/admin/bookings');
+    return request(`/admin/bookings?_t=${Date.now()}`);
   },
 
   async getAdminSessions(): Promise<any[]> {

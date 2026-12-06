@@ -29,6 +29,15 @@ export interface Booking {
   arrivalTime?: string;
   passengers?: any[];
   createdAt: any;
+  bookedByUsername?: string;
+  bookedByName?: string;
+  bookedByEmail?: string;
+  travelClass?: string;
+  quota?: string;
+  bookingRef?: string;
+  contactMobile?: string;
+  contactEmail?: string;
+  passengerCount?: number;
 }
 
 export interface CreateBookingResult {
@@ -204,31 +213,43 @@ export const getUserBookings = async (usernameOrId?: string): Promise<Booking[]>
 export const getAllBookings = async (): Promise<Booking[]> => {
   try {
     const list = await api.getAdminBookings();
-    return list.map((b: any) => ({
-      id: String(b.id || b.pnr),
-      userId: String(b.user_id || "1"),
-      trainId: b.train_id || b.train_number,
-      trainNumber: b.train_number,
-      trainName: b.train_name,
-      passengerName: b.passengers && b.passengers.length > 0 ? b.passengers[0].name : "Traveler",
-      age: b.passengers && b.passengers.length > 0 ? b.passengers[0].age : 30,
-      gender: b.passengers && b.passengers.length > 0 ? b.passengers[0].gender : "M",
-      coach: b.travel_class,
-      seatNumber: b.passengers && b.passengers.length > 0 ? b.passengers[0].seat_allocated : "CNF",
-      travelDate: b.travel_date,
-      PNR: b.pnr,
-      bookingStatus: b.status ? b.status.toLowerCase() : "confirmed",
-      totalAmount: b.total_fare,
-      fare: b.total_fare,
-      source: b.source_station,
-      destination: b.dest_station,
-      departureTime: b.departure_time,
-      arrivalTime: b.arrival_time,
-      passengers: b.passengers,
-      createdAt: b.created_at,
-    }));
+    return list.map((b: any) => {
+      const paxList = Array.isArray(b.passengers) ? b.passengers : [];
+      return {
+        id: String(b.id || b.pnr),
+        userId: String(b.user_id || "1"),
+        trainId: b.train_id || b.train_number,
+        trainNumber: b.train_number,
+        trainName: b.train_name,
+        passengerName: paxList.length > 0 ? paxList[0].name : (b.full_name || b.username || "Traveler"),
+        age: paxList.length > 0 ? paxList[0].age : 30,
+        gender: paxList.length > 0 ? paxList[0].gender : "M",
+        coach: b.travel_class || "3A",
+        seatNumber: paxList.length > 0 ? paxList.map((p: any) => p.seat_allocated || "CNF").join(", ") : "CNF",
+        travelDate: b.travel_date,
+        PNR: b.pnr,
+        bookingStatus: b.status ? String(b.status).toLowerCase() : "confirmed",
+        totalAmount: Number(b.total_fare || 0),
+        fare: Number(b.total_fare || 0),
+        source: b.source_station,
+        destination: b.dest_station,
+        departureTime: b.departure_time,
+        arrivalTime: b.arrival_time,
+        passengers: paxList,
+        createdAt: b.created_at,
+        bookedByUsername: b.username || undefined,
+        bookedByName: b.full_name || b.username || undefined,
+        bookedByEmail: b.user_email || b.contact_email || undefined,
+        travelClass: b.travel_class || undefined,
+        quota: b.quota || "GN",
+        bookingRef: b.booking_ref || undefined,
+        contactMobile: b.contact_mobile || undefined,
+        contactEmail: b.contact_email || undefined,
+        passengerCount: b.passenger_count || paxList.length || 1,
+      };
+    });
   } catch {
-    return getUserBookings("admin");
+    return [];
   }
 };
 

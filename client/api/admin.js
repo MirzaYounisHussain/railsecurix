@@ -12,6 +12,8 @@ export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Authorization, Cache-Control');
   res.setHeader('Access-Control-Allow-Credentials', 'true');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('CDN-Cache-Control', 'no-store');
+  res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
@@ -146,7 +148,32 @@ export default async function handler(req, res) {
     }
 
     if (route === 'bookings') {
-      return res.status(200).json([]);
+      const supabase = getSupabaseClient();
+      let dbBookings = [];
+      if (supabase) {
+        try {
+          const { data, error } = await supabase
+            .from('bookings')
+            .select('*, users(username, full_name, email), passengers(*)')
+            .order('created_at', { ascending: false })
+            .limit(100);
+          if (!error && Array.isArray(data)) {
+            dbBookings = data.map((b) => ({
+              ...b,
+              username: b.users?.username || 'traveler',
+              full_name: b.users?.full_name || b.users?.username || 'Traveler',
+              user_email: b.users?.email || b.contact_email || '',
+              passengers: Array.isArray(b.passengers) ? b.passengers : [],
+              passenger_count: Array.isArray(b.passengers) ? b.passengers.length : 1,
+            }));
+          }
+        } catch (err) {
+          console.warn('[Admin Bookings Fetch Warning]', err?.message || err);
+        }
+      }
+      const seenPnrs = new Set(dbBookings.map((b) => b.pnr));
+      const memBookings = (globalThis.__rs_bookings || []).filter((b) => !seenPnrs.has(b.pnr));
+      return res.status(200).json([...dbBookings, ...memBookings]);
     }
 
     if (route === 'security-sessions') {
