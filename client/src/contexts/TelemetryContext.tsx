@@ -46,7 +46,11 @@ export const TelemetryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const handleKeyDown = (e: KeyboardEvent) => {
       const now = performance.now();
       const target = e.target as HTMLElement;
-      const isPassword = target && target.getAttribute('type') === 'password';
+      const isPassword = target && (
+        target.getAttribute('type') === 'password' ||
+        target.getAttribute('data-sensitive') === 'password' ||
+        target.getAttribute('name') === 'password'
+      );
 
       // Privacy: Never record raw characters for password fields
       const flightTime = now - lastKeyTime.current;

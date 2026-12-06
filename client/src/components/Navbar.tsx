@@ -54,9 +54,6 @@ export const Navbar: React.FC = () => {
                   <span className="text-xl sm:text-2xl font-black tracking-tight text-white">
                     RailSecurix
                   </span>
-                  <span className="bg-blue-900 text-sky-200 border border-sky-400/30 text-[9px] font-black px-1.5 py-0.5 rounded tracking-widest uppercase">
-                    BETA
-                  </span>
                 </div>
                 <span className="text-[11px] font-medium text-slate-300 tracking-wide">
                   Secure Booking. Smarter Protection.

@@ -13,8 +13,16 @@ const Login = () => {
   const { login } = useAuth();
   const navigate = useNavigate();
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (e?: React.SyntheticEvent) => {
+    e?.preventDefault();
+    if (!username.trim()) {
+      setError("Please enter your username.");
+      return;
+    }
+    if (!password.trim()) {
+      setError("Please enter your password.");
+      return;
+    }
     setLoading(true);
     setError("");
     try {
@@ -56,18 +64,28 @@ const Login = () => {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <div
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !loading) {
+              handleSubmit(e);
+            }
+          }}
+          className="space-y-4"
+        >
           <div className="space-y-1.5">
             <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               Username
             </label>
             <input
               type="text"
+              name="username"
+              autoComplete="off"
+              data-lpignore="true"
+              data-form-type="other"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="Enter your username (e.g. testuser)"
               className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm font-medium text-foreground transition focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:focus:bg-slate-900"
-              required
             />
           </div>
 
@@ -77,13 +95,17 @@ const Login = () => {
             </label>
             <div className="relative">
               <input
-                type={showPassword ? "text" : "password"}
+                type="text"
+                name="password"
+                data-sensitive="password"
+                autoComplete="off"
+                data-lpignore="true"
+                data-form-type="other"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter your password"
+                style={{ WebkitTextSecurity: showPassword ? "none" : "disc" } as React.CSSProperties}
                 className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 pr-10 text-sm font-medium text-foreground transition focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:focus:bg-slate-900"
-                required
-                autoComplete="current-password"
               />
               <button
                 type="button"
@@ -97,13 +119,15 @@ const Login = () => {
           </div>
 
           <Button
-            type="submit"
+            type="button"
+            data-login-submit="true"
+            onClick={handleSubmit}
             disabled={loading}
             className="w-full rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold py-2.5 shadow-md shadow-blue-500/20"
           >
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : "Sign In"}
           </Button>
-        </form>
+        </div>
 
         <div className="mt-6 text-center text-xs text-muted-foreground">
           Don't have an account?{" "}

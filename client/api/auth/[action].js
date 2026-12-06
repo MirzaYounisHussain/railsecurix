@@ -592,6 +592,7 @@ export default async function handler(req, res) {
       const uLower = username.toLowerCase();
 
       // 1. Check built-in testuser and admin accounts first so testuser always works
+      // Use non-colliding synthetic IDs (or actual Supabase row ID if seeded) so testuser never shares id=1 with a real user
       if (
         uLower === 'testuser' &&
         (
@@ -603,15 +604,34 @@ export default async function handler(req, res) {
           password === 'password'
         )
       ) {
-        const user = {
-          id: 1,
+        let user = {
+          id: 990001,
           username: 'testuser',
           fullName: 'Test User',
           email: 'testuser@railsecurix.com',
           role: 'user',
+          isDemo: true,
         };
-        const sessionToken = 'testuser-session-' + crypto.randomUUID();
         if (supabase) {
+          try {
+            const { data: seededTest } = await supabase
+              .from('users')
+              .select('id, username, full_name, email, role')
+              .eq('username', 'testuser')
+              .maybeSingle();
+            if (seededTest) {
+              user = {
+                id: seededTest.id,
+                username: seededTest.username,
+                fullName: seededTest.full_name,
+                email: seededTest.email,
+                role: seededTest.role || 'user',
+              };
+            }
+          } catch {}
+        }
+        if (supabase && !user.isDemo) {
+          const sessionToken = 'testuser-session-' + crypto.randomUUID();
           try {
             await supabase.from('active_sessions').insert({
               session_token: sessionToken,
@@ -638,15 +658,34 @@ export default async function handler(req, res) {
           password === 'Admin@123!'
         )
       ) {
-        const user = {
-          id: 99,
+        let user = {
+          id: 990099,
           username: 'admin',
           fullName: 'Administrator',
           email: 'admin@railsecurix.com',
           role: 'admin',
+          isDemo: true,
         };
-        const sessionToken = 'admin-session-' + crypto.randomUUID();
         if (supabase) {
+          try {
+            const { data: seededAdmin } = await supabase
+              .from('users')
+              .select('id, username, full_name, email, role')
+              .eq('username', 'admin')
+              .maybeSingle();
+            if (seededAdmin) {
+              user = {
+                id: seededAdmin.id,
+                username: seededAdmin.username,
+                fullName: seededAdmin.full_name,
+                email: seededAdmin.email,
+                role: seededAdmin.role || 'admin',
+              };
+            }
+          } catch {}
+        }
+        if (supabase && !user.isDemo) {
+          const sessionToken = 'admin-session-' + crypto.randomUUID();
           try {
             await supabase.from('active_sessions').insert({
               session_token: sessionToken,
@@ -679,15 +718,16 @@ export default async function handler(req, res) {
         }
       }
 
-      // 3. Check Supabase database credentials
+      // 3. Check Supabase database credentials (exact case-insensitive username match, escape ILIKE wildcards)
       if (supabase) {
+        const escapedUsername = username.replace(/[%_\\]/g, '\\$&');
         const { data: dbUser } = await supabase
           .from('users')
           .select('id, username, full_name, email, password_hash, role')
-          .ilike('username', username)
-          .single();
+          .ilike('username', escapedUsername)
+          .maybeSingle();
 
-        if (dbUser && verifyPassword(password, dbUser.password_hash)) {
+        if (dbUser && (dbUser.username || '').toLowerCase() === uLower && verifyPassword(password, dbUser.password_hash)) {
           const user = {
             id: dbUser.id,
             username: dbUser.username,
@@ -776,7 +816,7 @@ export default async function handler(req, res) {
         fullName: body.fullName !== undefined ? body.fullName : user.fullName,
       };
 
-      if (supabase && user.id) {
+      if (supabase && user.id && !user.isDemo && user.id !== 990001 && user.id !== 990099) {
         try {
           await supabase.from('users').update({
             phone: updatedUser.phone,

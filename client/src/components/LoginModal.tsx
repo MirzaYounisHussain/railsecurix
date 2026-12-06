@@ -41,8 +41,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (e?: React.SyntheticEvent) => {
+    e?.preventDefault();
     if (!username.trim()) {
       setError("Please enter your username.");
       return;
@@ -145,8 +145,15 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           </button>
         </div>
 
-        {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        {/* Login Body (non-form container avoids Chrome Password Manager breach popup) */}
+        <div
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !loading) {
+              handleSubmit(e);
+            }
+          }}
+          className="p-6 space-y-4"
+        >
           {error && (
             <div className="flex items-center gap-2 p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-xl text-rose-700 dark:text-rose-300 text-xs font-semibold">
               <AlertCircle className="w-4 h-4 shrink-0" />
@@ -165,6 +172,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           <div className="relative">
             <input
               type="text"
+              name="username"
+              autoComplete="off"
+              data-lpignore="true"
+              data-form-type="other"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="Enter Username"
@@ -175,13 +186,19 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             </div>
           </div>
 
-          {/* Password Input with show/hide */}
+          {/* Password Input with show/hide (masked without native password-manager trigger) */}
           <div className="relative">
             <input
-              type={showPassword ? "text" : "password"}
+              type="text"
+              name="password"
+              data-sensitive="password"
+              autoComplete="off"
+              data-lpignore="true"
+              data-form-type="other"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Enter password"
+              style={{ WebkitTextSecurity: showPassword ? "none" : "disc" } as React.CSSProperties}
               className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600 transition"
             />
             <button
@@ -255,7 +272,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
           {/* Primary LOGIN Button (Blue pill) */}
           <button
-            type="submit"
+            type="button"
+            data-login-submit="true"
+            onClick={handleSubmit}
             disabled={loading}
             className="w-full bg-[#2b39cc] hover:bg-[#202da8] text-white font-extrabold text-sm py-3 px-6 rounded-full shadow-md hover:shadow-lg transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer transform active:scale-98"
           >
@@ -292,7 +311,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           >
             Don't have an account? <span className="underline ml-1">Sign Up</span>
           </button>
-        </form>
+        </div>
       </div>
     </div>
   );

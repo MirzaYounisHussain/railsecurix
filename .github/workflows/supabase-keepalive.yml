@@ -1,0 +1,38 @@
+name: Supabase Keep-Alive Heartbeat
+
+on:
+  schedule:
+    # Runs every 3 days at 06:00 UTC (well inside Supabase's 7-day inactivity window)
+    - cron: "0 6 */3 * *"
+  workflow_dispatch:
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping RailSecurix Supabase Keep-Alive Endpoint
+        run: |
+          echo "Triggering Supabase PostgreSQL heartbeat query..."
+          RESPONSE=$(curl -sS -w "\nHTTP_STATUS:%{http_code}" "https://railsecurix.vercel.app/api/system/supabase-status?source=github-cron")
+          HTTP_BODY=$(echo "$RESPONSE" | sed -e 's/HTTP_STATUS\:.*//g')
+          HTTP_STATUS=$(echo "$RESPONSE" | tr -d '\n' | sed -e 's/.*HTTP_STATUS://')
+
+          echo "HTTP Status: $HTTP_STATUS"
+          echo "Response: $HTTP_BODY"
+
+          if [ "$HTTP_STATUS" -ne 200 ]; then
+            echo "ERROR: Keep-alive endpoint returned HTTP $HTTP_STATUS"
+            exit 1
+          fi
+
+          if echo "$HTTP_BODY" | grep -q '"status":"paused"'; then
+            echo "ERROR: Supabase project is paused!"
+            exit 1
+          fi
+
+          if echo "$HTTP_BODY" | grep -q '"success":true'; then
+            echo "SUCCESS: Supabase is active."
+          else
+            echo "ERROR: Keep-alive check did not return success:true"
+            exit 1
+          fi

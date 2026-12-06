@@ -63,8 +63,12 @@ const Profile = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
-  // Local storage profile key
-  const storageKey = user?.id ? `railsecurix_profile_${user.id}` : null;
+  // Local storage profile key scoped by username (prevents demo id=1 colliding with DB users)
+  const storageKey = user?.username
+    ? `railsecurix_profile_${user.username.toLowerCase()}`
+    : user?.id
+    ? `railsecurix_profile_${user.id}`
+    : null;
 
   // Initialize editable fields from user or local cache
   useEffect(() => {
