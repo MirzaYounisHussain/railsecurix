@@ -1,11 +1,14 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { api, UserProfile } from '@/services/api';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { api, UserProfile, BanInfo } from '@/services/api';
 
 interface AuthContextType {
   user: UserProfile | null;
   loading: boolean;
   isAdmin: boolean;
-  login: (username: string, password: string) => Promise<void>;
+  banAlert: BanInfo | null;
+  triggerBanAlert: (info: BanInfo) => void;
+  clearBanAlert: () => void;
+  login: (username: string, password: string) => Promise<UserProfile | null>;
   register: (data: { username: string; password: string; fullName: string; email?: string; confirmPassword?: string; verificationToken?: string }) => Promise<void>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -17,11 +20,24 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [banAlert, setBanAlert] = useState<BanInfo | null>(null);
+
+  const triggerBanAlert = useCallback((info: BanInfo) => {
+    setUser(null);
+    setBanAlert(info);
+  }, []);
+
+  const clearBanAlert = useCallback(() => {
+    setBanAlert(null);
+  }, []);
 
   const refreshUser = async () => {
     try {
       const res = await api.getMe();
-      if (res.authenticated && res.user) {
+      if (res.banned && res.banInfo) {
+        setUser(null);
+        setBanAlert(res.banInfo);
+      } else if (res.authenticated && res.user) {
         setUser(res.user);
       } else {
         setUser(null);
@@ -37,11 +53,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     refreshUser();
   }, []);
 
-  const login = async (username: string, password: string) => {
+  const login = async (username: string, password: string): Promise<UserProfile | null> => {
     const res = await api.login(username, password);
     if (res.success && res.user) {
+      setBanAlert(null);
       setUser(res.user);
+      return res.user;
     }
+    return null;
   };
 
   const register = async (data: { username: string; password: string; fullName: string; email?: string; confirmPassword?: string; verificationToken?: string }) => {
@@ -74,6 +93,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         loading,
         isAdmin: user?.role === 'admin',
+        banAlert,
+        triggerBanAlert,
+        clearBanAlert,
         login,
         register,
         logout,

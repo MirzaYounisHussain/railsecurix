@@ -40,8 +40,12 @@ export const PassengerDetails: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { recordFormDwell } = useTelemetry();
+  const { recordFormDwell, flushAndCheckBan } = useTelemetry();
   const startTime = useRef(Date.now());
+
+  useEffect(() => {
+    flushAndCheckBan();
+  }, [flushAndCheckBan]);
 
   const state = (location.state as any) || {};
   const train: TrainType = state.train || defaultTrain;

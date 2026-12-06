@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import { X, User, Lock, Eye, EyeOff, ArrowRight, Train, CheckCircle2, AlertCircle } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 
@@ -14,6 +15,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   onSwitchToRegister,
 }) => {
   const { login } = useAuth();
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<"user" | "admin">("user");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -56,11 +58,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     setLoading(true);
 
     try {
-      await login(username.trim(), password);
+      const loggedUser = await login(username.trim(), password);
       setSuccess(true);
       setTimeout(() => {
         setLoading(false);
         onClose();
+        if (loggedUser?.role === "admin" && activeTab === "admin") {
+          navigate("/admin");
+        }
       }, 500);
     } catch (err: any) {
       setLoading(false);

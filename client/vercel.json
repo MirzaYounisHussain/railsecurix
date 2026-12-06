@@ -13,6 +13,42 @@
       "destination": "/api/bookings/pnr"
     },
     {
+      "source": "/api/admin/dashboard",
+      "destination": "/api/admin?route=dashboard"
+    },
+    {
+      "source": "/api/admin/users",
+      "destination": "/api/admin?route=users"
+    },
+    {
+      "source": "/api/admin/users/:id/unban",
+      "destination": "/api/admin?route=unban&id=:id"
+    },
+    {
+      "source": "/api/admin/users/:id/ban",
+      "destination": "/api/admin?route=ban&id=:id"
+    },
+    {
+      "source": "/api/admin/bookings",
+      "destination": "/api/admin?route=bookings"
+    },
+    {
+      "source": "/api/admin/detection/status",
+      "destination": "/api/admin?route=detection-status"
+    },
+    {
+      "source": "/api/admin/detection/toggle",
+      "destination": "/api/admin?route=detection-toggle"
+    },
+    {
+      "source": "/api/admin/detection/banned",
+      "destination": "/api/admin?route=detection-banned"
+    },
+    {
+      "source": "/api/admin/security/sessions",
+      "destination": "/api/admin?route=security-sessions"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

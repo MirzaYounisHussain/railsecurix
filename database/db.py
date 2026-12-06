@@ -302,13 +302,72 @@ def run_migrations(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_stations_city ON stations(city);")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_trains_route ON trains(source_code, dest_code);")
 
-    # 6. Ensure users table has phone and address columns
+    # 6. Ensure users table has phone, address, and bot-ban columns
     cursor = conn.execute("PRAGMA table_info(users);")
     existing_user_cols = {row['name'] if isinstance(row, sqlite3.Row) else row[1] for row in cursor.fetchall()}
     if 'phone' not in existing_user_cols:
         conn.execute("ALTER TABLE users ADD COLUMN phone TEXT DEFAULT '';")
     if 'address' not in existing_user_cols:
         conn.execute("ALTER TABLE users ADD COLUMN address TEXT DEFAULT '';")
+    if 'is_banned' not in existing_user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0;")
+    if 'banned_reason' not in existing_user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN banned_reason TEXT DEFAULT '';")
+    if 'banned_at' not in existing_user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN banned_at TIMESTAMP NULL;")
+    if 'detection_score' not in existing_user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN detection_score INTEGER DEFAULT 0;")
+    if 'banned_by' not in existing_user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN banned_by TEXT DEFAULT '';")
+
+    # 7. Ensure active_sessions has click_count column
+    cursor = conn.execute("PRAGMA table_info(active_sessions);")
+    existing_session_cols = {row['name'] if isinstance(row, sqlite3.Row) else row[1] for row in cursor.fetchall()}
+    if 'click_count' not in existing_session_cols:
+        conn.execute("ALTER TABLE active_sessions ADD COLUMN click_count INTEGER DEFAULT 0;")
+
+    # 8. Ensure used_utrs table exists for anti-replay protection
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS used_utrs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            utr TEXT UNIQUE NOT NULL,
+            order_id TEXT,
+            amount REAL,
+            verified_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_used_utrs_utr ON used_utrs(utr);")
+
+    # 9. Ensure system_settings and detection_logs tables exist
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS system_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_by TEXT DEFAULT 'system'
+        );
+    """)
+    conn.execute("""
+        INSERT OR IGNORE INTO system_settings (key, value, updated_by)
+        VALUES ('bot_detection_enabled', '1', 'system');
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS detection_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            username TEXT,
+            session_token TEXT,
+            risk_score INTEGER DEFAULT 0,
+            verdict TEXT NOT NULL,
+            reason TEXT,
+            evidence_json TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+        );
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_detection_logs_user ON detection_logs(user_id);")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_detection_logs_created ON detection_logs(created_at DESC);")
 
     conn.commit()
 
@@ -469,6 +528,36 @@ def update_user_password(email: str, new_password: str) -> bool:
         )
         conn.commit()
         return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+def is_utr_used(utr: str) -> bool:
+    """Check if a 12-digit UTR has already been used for an existing booking."""
+    clean_utr = (utr or '').strip()
+    if not clean_utr:
+        return False
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT id FROM used_utrs WHERE utr = ?", (clean_utr,)).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+def record_used_utr(utr: str, order_id: str = '', amount: float = 0.0) -> bool:
+    """Record a verified 12-digit UTR in database to prevent replay."""
+    clean_utr = (utr or '').strip()
+    if not clean_utr:
+        return False
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            "INSERT INTO used_utrs (utr, order_id, amount) VALUES (?, ?, ?)",
+            (clean_utr, order_id, amount)
+        )
+        conn.commit()
+        return True
+    except sqlite3.IntegrityError:
+        return False
     finally:
         conn.close()
 
@@ -747,16 +836,203 @@ def get_all_bookings():
     return rows
 
 def get_all_users():
-    """Retrieve all users for admin user directory."""
+    """Retrieve all users for admin user directory, including ban and detection status."""
     conn = get_db_connection()
     rows = conn.execute(
         '''SELECT id, username, full_name, email, role, created_at,
+                  COALESCE(is_banned, 0) as is_banned,
+                  COALESCE(banned_reason, '') as banned_reason,
+                  banned_at,
+                  COALESCE(detection_score, 0) as detection_score,
+                  COALESCE(banned_by, '') as banned_by,
                   (SELECT COUNT(*) FROM bookings WHERE user_id = users.id) as total_bookings
            FROM users
-           ORDER BY created_at DESC'''
+           ORDER BY COALESCE(is_banned, 0) DESC, created_at DESC'''
     ).fetchall()
     conn.close()
     return rows
+
+# --------------------------------------------------------------------------
+# Bot Detection Settings & Account Ban Enforcement
+# --------------------------------------------------------------------------
+def get_detection_setting():
+    """Retrieve the detection system toggle metadata from system_settings."""
+    conn = get_db_connection()
+    row = conn.execute(
+        "SELECT key, value, updated_at, updated_by FROM system_settings WHERE key = 'bot_detection_enabled'"
+    ).fetchone()
+    conn.close()
+    if not row:
+        return {'enabled': True, 'updated_at': None, 'updated_by': 'system'}
+    val = str(row['value']).strip().lower()
+    return {
+        'enabled': val in ('1', 'true', 'yes', 'on', 'enabled'),
+        'updated_at': row['updated_at'],
+        'updated_by': row['updated_by'] or 'system'
+    }
+
+def is_detection_enabled() -> bool:
+    """Return True if the behavioral detection system is currently enabled."""
+    return get_detection_setting()['enabled']
+
+def set_detection_enabled(enabled: bool, updated_by: str = 'admin') -> dict:
+    """Persist the detection system toggle state and record an audit log entry."""
+    conn = get_db_connection()
+    val_str = '1' if enabled else '0'
+    conn.execute(
+        '''INSERT INTO system_settings (key, value, updated_at, updated_by)
+           VALUES ('bot_detection_enabled', ?, CURRENT_TIMESTAMP, ?)
+           ON CONFLICT(key) DO UPDATE SET
+               value = excluded.value,
+               updated_at = CURRENT_TIMESTAMP,
+               updated_by = excluded.updated_by''',
+        (val_str, updated_by or 'admin')
+    )
+    conn.execute(
+        '''INSERT INTO detection_logs (user_id, username, session_token, risk_score, verdict, reason, evidence_json)
+           VALUES (NULL, ?, '', 0, ?, ?, '{}')''',
+        (
+            updated_by or 'admin',
+            'DETECTION_ENABLED' if enabled else 'DETECTION_DISABLED',
+            f"Detection system {'enabled' if enabled else 'disabled'} by admin ({updated_by or 'admin'})"
+        )
+    )
+    conn.commit()
+    conn.close()
+    return get_detection_setting()
+
+def ban_user_account(user_id: int, reason: str, risk_score: int = 90,
+                     banned_by: str = 'Detection System', session_token: str = None,
+                     evidence: dict = None) -> dict | None:
+    """Mark a non-admin user account as banned and record the detection event."""
+    if not user_id:
+        return None
+    conn = get_db_connection()
+    user = conn.execute('SELECT id, username, full_name, email, role, is_banned FROM users WHERE id = ?', (user_id,)).fetchone()
+    if not user or user['role'] == 'admin':
+        conn.close()
+        return None
+
+    conn.execute(
+        '''UPDATE users
+           SET is_banned = 1,
+               banned_reason = ?,
+               banned_at = CURRENT_TIMESTAMP,
+               detection_score = ?,
+               banned_by = ?
+           WHERE id = ? AND role != 'admin' ''',
+        (reason, int(risk_score), banned_by, user_id)
+    )
+    conn.execute(
+        '''INSERT INTO detection_logs (user_id, username, session_token, risk_score, verdict, reason, evidence_json)
+           VALUES (?, ?, ?, ?, 'BOT_DETECTED_BANNED', ?, ?)''',
+        (
+            user_id,
+            user['username'],
+            session_token or '',
+            int(risk_score),
+            reason,
+            json.dumps(evidence or {})
+        )
+    )
+    if session_token:
+        conn.execute(
+            '''UPDATE active_sessions
+               SET risk_score = ?,
+                   security_action = 'BANNED (Automated Bot Detected)',
+                   last_active = CURRENT_TIMESTAMP
+               WHERE session_token = ?''',
+            (int(risk_score), session_token)
+        )
+    conn.commit()
+    updated = conn.execute('SELECT * FROM users WHERE id = ?', (user_id,)).fetchone()
+    conn.close()
+    return dict(updated) if updated else None
+
+def unban_user_account(user_id: int, unbanned_by: str = 'admin') -> dict | None:
+    """Restore direct access for a banned user account by admin approval."""
+    if not user_id:
+        return None
+    conn = get_db_connection()
+    user = conn.execute('SELECT id, username, full_name, email, role FROM users WHERE id = ?', (user_id,)).fetchone()
+    if not user:
+        conn.close()
+        return None
+
+    conn.execute(
+        '''UPDATE users
+           SET is_banned = 0,
+               banned_reason = '',
+               banned_at = NULL,
+               detection_score = 0,
+               banned_by = ''
+           WHERE id = ?''',
+        (user_id,)
+    )
+    conn.execute(
+        '''INSERT INTO detection_logs (user_id, username, session_token, risk_score, verdict, reason, evidence_json)
+           VALUES (?, ?, '', 0, 'UNBANNED_BY_ADMIN', ?, '{}')''',
+        (user_id, user['username'], f"Account unbanned by admin ({unbanned_by or 'admin'})")
+    )
+    conn.commit()
+    updated = conn.execute('SELECT * FROM users WHERE id = ?', (user_id,)).fetchone()
+    conn.close()
+    return dict(updated) if updated else None
+
+def get_banned_users():
+    """Retrieve all currently banned user accounts."""
+    conn = get_db_connection()
+    rows = conn.execute(
+        '''SELECT id, username, full_name, email, role, created_at,
+                  is_banned, banned_reason, banned_at, detection_score, banned_by,
+                  (SELECT COUNT(*) FROM bookings WHERE user_id = users.id) as total_bookings
+           FROM users
+           WHERE COALESCE(is_banned, 0) = 1
+           ORDER BY banned_at DESC, id DESC'''
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+def get_detection_logs(limit: int = 50):
+    """Retrieve recent behavioral bot detection & admin enforcement logs."""
+    conn = get_db_connection()
+    rows = conn.execute(
+        '''SELECT id, user_id, username, session_token, risk_score, verdict, reason, evidence_json, created_at
+           FROM detection_logs
+           ORDER BY id DESC
+           LIMIT ?''',
+        (limit,)
+    ).fetchall()
+    conn.close()
+    result = []
+    for r in rows:
+        item = dict(r)
+        try:
+            item['evidence'] = json.loads(item.get('evidence_json') or '{}')
+        except Exception:
+            item['evidence'] = {}
+        result.append(item)
+    return result
+
+def update_session_telemetry(session_token: str, keystroke_count: int, mouse_event_count: int,
+                             click_count: int, risk_score: int, security_action: str):
+    """Persist accumulated telemetry counters and current risk state for active_sessions."""
+    if not session_token:
+        return
+    conn = get_db_connection()
+    conn.execute(
+        '''UPDATE active_sessions
+           SET keystroke_count = ?,
+               mouse_event_count = ?,
+               click_count = ?,
+               risk_score = ?,
+               security_action = ?,
+               last_active = CURRENT_TIMESTAMP
+           WHERE session_token = ?''',
+        (int(keystroke_count), int(mouse_event_count), int(click_count), int(risk_score), security_action, session_token)
+    )
+    conn.commit()
+    conn.close()
 
 # --------------------------------------------------------------------------
 # Session & Telemetry Tracking

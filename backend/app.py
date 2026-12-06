@@ -34,6 +34,8 @@ from database.db import (
     update_user_profile,
     create_user,
     update_user_password,
+    is_utr_used,
+    record_used_utr,
     check_username_available,
     check_email_available,
     store_email_otp,
@@ -57,8 +59,17 @@ from database.db import (
     search_trains_db,
     calculate_authoritative_fare,
     get_or_create_seats_for_train,
-    lock_seats_transactional
+    lock_seats_transactional,
+    get_detection_setting,
+    is_detection_enabled,
+    set_detection_enabled,
+    ban_user_account,
+    unban_user_account,
+    get_banned_users,
+    get_detection_logs,
+    update_session_telemetry
 )
+from backend.bot_detector import evaluate_session_behavior
 from backend.email_service import generate_secure_otp, send_otp_email
 from backend.auth_utils import login_required, admin_required
 from backend.railradar_service import (
@@ -341,6 +352,24 @@ def create_app():
     # In-memory session telemetry cache for real-time aggregation
     session_telemetry_cache = {}
 
+    def _get_or_init_telemetry_cache(tok: str) -> dict:
+        if tok not in session_telemetry_cache:
+            session_telemetry_cache[tok] = {
+                'keystrokes': 0,
+                'mouse_events': 0,
+                'clicks': 0,
+                'scrolls': 0,
+                'click_history': [],
+                'flight_times': [],
+                'dwells': {},
+                'started_at': datetime.utcnow()
+            }
+        return session_telemetry_cache[tok]
+
+    def _clear_auth_session():
+        for k in ('user_id', 'username', 'role', 'full_name', 'email'):
+            session.pop(k, None)
+
     @app.before_request
     def ensure_session():
         """Ensure visitor session token is tracked in database and telemetry cache."""
@@ -349,12 +378,7 @@ def create_app():
             session['session_start'] = datetime.utcnow().isoformat()
             session['risk_score'] = 14
             session['security_action'] = 'ALLOW (Normal Access)'
-            session_telemetry_cache[session['session_token']] = {
-                'keystrokes': 0,
-                'mouse_events': 0,
-                'scrolls': 0,
-                'started_at': datetime.utcnow()
-            }
+        _get_or_init_telemetry_cache(session['session_token'])
 
         # Sync active session
         try:
@@ -622,6 +646,10 @@ def create_app():
 
             user = get_user_by_username(username)
             if user and _check_user_credentials(user, password):
+                if ('is_banned' in user.keys()) and int(user['is_banned'] or 0) == 1:
+                    reason = user['banned_reason'] or 'Automated script / bot activity detected.'
+                    flash(f"Account '{user['username']}' is banned: {reason}", 'danger')
+                    return render_template('login.html'), 403
                 session['username'] = user['username']
                 session['user_id'] = user['id']
                 session['role'] = user['role']
@@ -1074,6 +1102,17 @@ def create_app():
 
         user = get_user_by_username(username)
         if user and _check_user_credentials(user, password):
+            if ('is_banned' in user.keys()) and int(user['is_banned'] or 0) == 1:
+                reason = user['banned_reason'] or 'Automated mouse-clicking / script behavior detected.'
+                _clear_auth_session()
+                return jsonify({
+                    'success': False,
+                    'banned': True,
+                    'username': user['username'],
+                    'bannedReason': reason,
+                    'bannedAt': user['banned_at'] if 'banned_at' in user.keys() else None,
+                    'error': f"Account '{user['username']}' has been banned ({reason}). Please contact an administrator to unban your account."
+                }), 403
             session['username'] = user['username']
             session['user_id'] = user['id']
             session['role'] = user['role']
@@ -1086,7 +1125,11 @@ def create_app():
                     'username': user['username'],
                     'fullName': user['full_name'],
                     'email': user['email'],
-                    'role': user['role']
+                    'role': user['role'],
+                    'isBanned': False,
+                    'createdAt': user['created_at'] if 'created_at' in user.keys() else None,
+                    'phone': user['phone'] if 'phone' in user.keys() else '',
+                    'address': user['address'] if 'address' in user.keys() else ''
                 }
             })
         return jsonify({'success': False, 'error': 'Invalid username or password'}), 401
@@ -1123,7 +1166,8 @@ def create_app():
                         'username': existing_user['username'],
                         'fullName': existing_user['full_name'],
                         'email': existing_user['email'],
-                        'role': existing_user['role']
+                        'role': existing_user['role'],
+                        'createdAt': existing_user['created_at'] if 'created_at' in existing_user.keys() else None
                     }
                 }), 201
             return jsonify({'success': False, 'error': 'This username is already taken. Please choose another username.'}), 409
@@ -1141,6 +1185,7 @@ def create_app():
                 return jsonify({'success': False, 'error': 'This username is already taken. Please choose another username.'}), 409
             return jsonify({'success': False, 'error': 'An account with this email address already exists. Please sign in or use a different email.'}), 409
 
+        created_row = get_user_by_id(new_id)
         session['username'] = username
         session['user_id'] = new_id
         session['role'] = 'user'
@@ -1154,7 +1199,8 @@ def create_app():
                 'username': username,
                 'fullName': full_name,
                 'email': email,
-                'role': 'user'
+                'role': 'user',
+                'createdAt': created_row['created_at'] if (created_row and 'created_at' in created_row.keys()) else None
             }
         }), 201
 
@@ -1171,6 +1217,21 @@ def create_app():
         user = get_user_by_id(user_id)
         if not user:
             return jsonify({'authenticated': False, 'user': None})
+        if ('is_banned' in user.keys()) and int(user['is_banned'] or 0) == 1:
+            reason = user['banned_reason'] or 'Automated script / bot activity detected.'
+            _clear_auth_session()
+            return jsonify({
+                'authenticated': False,
+                'user': None,
+                'banned': True,
+                'banInfo': {
+                    'username': user['username'],
+                    'fullName': user['full_name'],
+                    'reason': reason,
+                    'bannedAt': user['banned_at'] if 'banned_at' in user.keys() else None,
+                    'score': user['detection_score'] if 'detection_score' in user.keys() else 90
+                }
+            })
         return jsonify({
             'authenticated': True,
             'user': {
@@ -1179,6 +1240,7 @@ def create_app():
                 'fullName': user['full_name'],
                 'email': user['email'],
                 'role': user['role'],
+                'isBanned': False,
                 'createdAt': user['created_at'] if 'created_at' in user.keys() else None,
                 'phone': user['phone'] if 'phone' in user.keys() else '',
                 'address': user['address'] if 'address' in user.keys() else ''
@@ -1456,6 +1518,30 @@ def create_app():
         data = request.get_json(silent=True) or {}
         user_id = session['user_id']
 
+        # Final synchronous behavioral gate before confirming any booking
+        tok = session.get('session_token')
+        if is_detection_enabled() and session.get('role') != 'admin' and tok in session_telemetry_cache:
+            eval_res = evaluate_session_behavior(session_telemetry_cache[tok])
+            if eval_res['is_bot']:
+                username = session.get('username', 'user')
+                ban_user_account(
+                    user_id=user_id,
+                    reason=eval_res['reason'],
+                    risk_score=eval_res['risk_score'],
+                    banned_by='Mouse-Click Detection System',
+                    session_token=tok,
+                    evidence=eval_res['stats']
+                )
+                _clear_auth_session()
+                return jsonify({
+                    'success': False,
+                    'error': 'Account Banned',
+                    'banned': True,
+                    'username': username,
+                    'bannedReason': eval_res['reason'],
+                    'message': f"Automated script/mouse-click behavior detected. Account '{username}' has been banned."
+                }), 403
+
         train_id = data.get('trainId') or data.get('train_id')
         travel_class = (data.get('travelClass') or data.get('class') or '3A').upper()
         travel_date = data.get('travelDate') or data.get('date')
@@ -1586,6 +1672,51 @@ def create_app():
         except Exception as e:
             return jsonify({'success': False, 'error': str(e)}), 500
 
+    @app.route('/api/bookings/verify-utr', methods=['POST'])
+    def api_verify_utr():
+        data = request.get_json(silent=True) or request.form or {}
+        utr = (data.get('utr') or '').strip()
+        order_id = (data.get('orderId') or '').strip()
+        amount = float(data.get('amount') or 0.0)
+
+        # 1. Compulsory 12-digit numeric validation
+        if not utr or len(utr) != 12 or not utr.isdigit():
+            return jsonify({
+                'success': False,
+                'error': 'Verification Rejected: A valid 12-digit UPI UTR / Reference number is required to confirm payment.'
+            }), 400
+
+        # 2. Reject dummy repeated digits (e.g. 000000000000, 111111111111)
+        if len(set(utr)) <= 1:
+            return jsonify({
+                'success': False,
+                'error': 'Verification Rejected: A valid 12-digit UPI UTR / Reference number is required to confirm payment.'
+            }), 400
+
+        # 3. Prevent UTR Reuse (Anti-Replay)
+        if is_utr_used(utr):
+            return jsonify({
+                'success': False,
+                'error': 'This 12-digit UTR number has already been used for another booking.'
+            }), 400
+
+        # 4. Record verified UTR
+        recorded = record_used_utr(utr, order_id=order_id, amount=amount)
+        if not recorded:
+            return jsonify({
+                'success': False,
+                'error': 'This 12-digit UTR number has already been used for another booking.'
+            }), 400
+
+        return jsonify({
+            'success': True,
+            'message': 'UTR verified successfully.',
+            'transactionId': f"TXN-UPI-{utr}",
+            'utr': utr,
+            'orderId': order_id,
+            'timestamp': datetime.utcnow().isoformat()
+        })
+
     @app.route('/api/bookings/confirm-payment', methods=['POST'])
     def api_confirm_payment():
         data = request.get_json(silent=True) or {}
@@ -1658,32 +1789,200 @@ def create_app():
         return jsonify({'error': 'PNR not found', 'message': f'No booking record found for PNR {pnr}.'}), 404
 
     # --- Security & ML Telemetry API ---
+    def _serialize_admin_user(u):
+        d = dict(u)
+        return {
+            'id': d.get('id'),
+            'username': d.get('username'),
+            'fullName': d.get('full_name'),
+            'full_name': d.get('full_name'),
+            'email': d.get('email'),
+            'role': d.get('role'),
+            'createdAt': d.get('created_at'),
+            'created_at': d.get('created_at'),
+            'totalBookings': d.get('total_bookings', 0),
+            'total_bookings': d.get('total_bookings', 0),
+            'isBanned': bool(d.get('is_banned')),
+            'is_banned': int(d.get('is_banned') or 0),
+            'bannedReason': d.get('banned_reason') or '',
+            'banned_reason': d.get('banned_reason') or '',
+            'bannedAt': d.get('banned_at'),
+            'banned_at': d.get('banned_at'),
+            'detectionScore': d.get('detection_score') or 0,
+            'detection_score': d.get('detection_score') or 0,
+            'bannedBy': d.get('banned_by') or '',
+            'banned_by': d.get('banned_by') or '',
+        }
+
+    def _evaluate_and_enforce(tok: str, enforce: bool = True):
+        cache = _get_or_init_telemetry_cache(tok)
+        detection_on = is_detection_enabled()
+        user_id = session.get('user_id')
+        role = session.get('role', 'guest')
+
+        # Check if the logged-in account was already banned in DB
+        if user_id:
+            db_user = get_user_by_id(user_id)
+            if db_user and ('is_banned' in db_user.keys()) and int(db_user['is_banned'] or 0) == 1:
+                reason = db_user['banned_reason'] or 'Automated script / bot activity detected.'
+                _clear_auth_session()
+                return {
+                    'banned': True,
+                    'detectionEnabled': detection_on,
+                    'riskScore': db_user['detection_score'] if 'detection_score' in db_user.keys() else 95,
+                    'securityAction': 'BANNED (Automated Bot Detected)',
+                    'banInfo': {
+                        'username': db_user['username'],
+                        'fullName': db_user['full_name'],
+                        'reason': reason,
+                        'bannedAt': db_user['banned_at'] if 'banned_at' in db_user.keys() else None,
+                        'score': db_user['detection_score'] if 'detection_score' in db_user.keys() else 95,
+                    },
+                    'explainability': []
+                }
+
+        if not detection_on:
+            session['risk_score'] = 14
+            session['security_action'] = 'ALLOW (Detection Disabled)'
+            update_session_telemetry(
+                tok, cache['keystrokes'], cache['mouse_events'], cache['clicks'],
+                14, 'ALLOW (Detection Disabled)'
+            )
+            return {
+                'banned': False,
+                'detectionEnabled': False,
+                'riskScore': 14,
+                'securityAction': 'ALLOW (Detection Disabled)',
+                'explainability': [
+                    {'feature': 'Detection System Status', 'weight': 1.0, 'verdict': 'Disabled by Administrator — direct access active'}
+                ]
+            }
+
+        eval_res = evaluate_session_behavior(cache)
+        session['risk_score'] = eval_res['risk_score']
+        session['security_action'] = eval_res['security_action']
+        update_session_telemetry(
+            tok,
+            cache['keystrokes'],
+            cache['mouse_events'],
+            cache['clicks'],
+            eval_res['risk_score'],
+            eval_res['security_action']
+        )
+
+        # Enforce immediate account ban when automated bot behavior is detected and enforcement stage is active
+        if enforce and eval_res['is_bot'] and user_id and role != 'admin':
+            username = session.get('username') or 'user'
+            full_name = session.get('full_name') or username
+            banned_row = ban_user_account(
+                user_id=user_id,
+                reason=eval_res['reason'],
+                risk_score=eval_res['risk_score'],
+                banned_by='Mouse-Click Detection System',
+                session_token=tok,
+                evidence=eval_res['stats']
+            )
+            _clear_auth_session()
+            return {
+                'banned': True,
+                'detectionEnabled': True,
+                'riskScore': eval_res['risk_score'],
+                'securityAction': 'BANNED (Automated Bot Detected)',
+                'banInfo': {
+                    'username': banned_row.get('username', username) if banned_row else username,
+                    'fullName': banned_row.get('full_name', full_name) if banned_row else full_name,
+                    'reason': eval_res['reason'],
+                    'bannedAt': banned_row.get('banned_at') if banned_row else None,
+                    'score': eval_res['risk_score'],
+                    'signals': eval_res['explainability'],
+                    'stats': eval_res['stats']
+                },
+                'explainability': eval_res['explainability']
+            }
+
+        return {
+            'banned': False,
+            'detectionEnabled': True,
+            'riskScore': eval_res['risk_score'],
+            'securityAction': eval_res['security_action'],
+            'explainability': eval_res['explainability']
+        }
+
     @app.route('/api/telemetry/event', methods=['POST'])
     def telemetry_event():
         """Behavioral telemetry ingestion endpoint."""
         tok = session.get('session_token', 'UNKNOWN')
         data = request.get_json(silent=True) or {}
-        if tok in session_telemetry_cache:
-            session_telemetry_cache[tok]['keystrokes'] += len(data.get('keystrokes', []))
-            session_telemetry_cache[tok]['mouse_events'] += len(data.get('mouse', []))
-        return jsonify({'status': 'received', 'session': tok}), 200
+        cache = _get_or_init_telemetry_cache(tok)
+
+        keystrokes_in = data.get('keystrokes', []) or []
+        mouse_in = data.get('mouse', []) or []
+        clicks_in = data.get('clicks', []) or []
+        scrolls_in = data.get('scrolls', []) or []
+        dwell_in = data.get('dwell')
+
+        # Backwards compatible: older callers put click events inside mouse[]
+        separated_moves = []
+        for m in mouse_in:
+            if isinstance(m, dict) and m.get('type') == 'click':
+                clicks_in.append(m)
+            else:
+                separated_moves.append(m)
+
+        cache['keystrokes'] += len(keystrokes_in)
+        for k in keystrokes_in:
+            if isinstance(k, dict) and 'flightTime' in k:
+                try:
+                    ft = float(k['flightTime'])
+                    if 0 <= ft < 10000:
+                        cache['flight_times'].append(ft)
+                except (TypeError, ValueError):
+                    pass
+        cache['flight_times'] = cache['flight_times'][-100:]
+
+        cache['mouse_events'] += len(separated_moves)
+        cache['clicks'] += len(clicks_in)
+        for c in clicks_in:
+            if isinstance(c, dict):
+                cache['click_history'].append(c)
+        cache['click_history'] = cache['click_history'][-60:]
+
+        cache['scrolls'] += len(scrolls_in)
+        if isinstance(dwell_in, dict) and dwell_in.get('form'):
+            cache['dwells'][dwell_in['form']] = dwell_in.get('duration', 0)
+
+        enforce = bool(data.get('enforce', True))
+        verdict = _evaluate_and_enforce(tok, enforce=enforce)
+        return jsonify({
+            'status': 'banned' if verdict['banned'] else 'received',
+            'session': tok,
+            'banned': verdict['banned'],
+            'detectionEnabled': verdict['detectionEnabled'],
+            'riskScore': verdict['riskScore'],
+            'securityAction': verdict['securityAction'],
+            'banInfo': verdict.get('banInfo'),
+            'explainability': verdict.get('explainability', [])
+        }), 200
 
     @app.route('/api/security/risk-score', methods=['GET'])
     def api_get_risk_score():
-        score = session.get('risk_score', 14)
-        action = session.get('security_action', 'ALLOW (Normal Access)')
         tok = session.get('session_token', 'UNKNOWN')
-        stats = session_telemetry_cache.get(tok, {'keystrokes': 48, 'mouse_events': 310})
+        cache = _get_or_init_telemetry_cache(tok)
+        verdict = _evaluate_and_enforce(tok)
         return jsonify({
             'sessionToken': tok,
-            'riskScore': score,
-            'securityAction': action,
-            'telemetryStats': stats,
-            'explainability': [
-                {'feature': 'Typing Flight Time Variance', 'weight': 0.34, 'verdict': 'Normal human distribution'},
-                {'feature': 'Mouse Curvature & Kinematics', 'weight': 0.28, 'verdict': 'Natural cursor trajectory'},
-                {'feature': 'Form Dwell Latency', 'weight': 0.22, 'verdict': 'Appropriate cognitive pause'}
-            ]
+            'riskScore': verdict['riskScore'],
+            'securityAction': verdict['securityAction'],
+            'detectionEnabled': verdict['detectionEnabled'],
+            'banned': verdict['banned'],
+            'banInfo': verdict.get('banInfo'),
+            'telemetryStats': {
+                'keystrokes': cache.get('keystrokes', 0),
+                'mouse_events': cache.get('mouse_events', 0),
+                'clicks': cache.get('clicks', 0),
+                'scrolls': cache.get('scrolls', 0),
+            },
+            'explainability': verdict.get('explainability', [])
         })
 
     @app.route('/api/security/verify-challenge', methods=['POST'])
@@ -1703,9 +2002,13 @@ def create_app():
         all_users = get_all_users()
         all_bookings = get_all_bookings()
         sessions = get_active_sessions()
+        banned = get_banned_users()
+        detection_cfg = get_detection_setting()
         avg_risk = round(sum(s['risk_score'] for s in sessions) / len(sessions)) if sessions else 14
         return jsonify({
             'totalUsers': len(all_users),
+            'bannedUsersCount': len(banned),
+            'detectionEnabled': detection_cfg['enabled'],
             'totalBookings': len(all_bookings),
             'activeSessionsCount': len(sessions),
             'avgRisk': avg_risk,
@@ -1716,7 +2019,85 @@ def create_app():
     @admin_required
     def api_admin_users():
         users_list = get_all_users()
-        return jsonify([dict(u) for u in users_list])
+        return jsonify([_serialize_admin_user(u) for u in users_list])
+
+    @app.route('/api/admin/detection/status', methods=['GET'])
+    @admin_required
+    def api_admin_detection_status():
+        setting = get_detection_setting()
+        banned_users = get_banned_users()
+        logs = get_detection_logs(limit=40)
+        return jsonify({
+            'enabled': setting['enabled'],
+            'updatedAt': setting['updated_at'],
+            'updatedBy': setting['updated_by'],
+            'bannedCount': len(banned_users),
+            'bannedUsers': [_serialize_admin_user(u) for u in banned_users],
+            'logs': logs
+        })
+
+    @app.route('/api/admin/detection/toggle', methods=['POST'])
+    @admin_required
+    def api_admin_detection_toggle():
+        data = request.get_json(silent=True) or {}
+        if 'enabled' not in data:
+            return jsonify({'success': False, 'error': 'Missing enabled boolean flag'}), 400
+        enabled = bool(data['enabled'])
+        admin_name = session.get('username') or 'admin'
+        setting = set_detection_enabled(enabled, updated_by=admin_name)
+        return jsonify({
+            'success': True,
+            'enabled': setting['enabled'],
+            'updatedAt': setting['updated_at'],
+            'updatedBy': setting['updated_by'],
+            'message': f"Detection system {'ENABLED' if setting['enabled'] else 'DISABLED'}."
+        })
+
+    @app.route('/api/admin/detection/banned', methods=['GET'])
+    @admin_required
+    def api_admin_banned_users():
+        banned_users = get_banned_users()
+        logs = get_detection_logs(limit=50)
+        return jsonify({
+            'bannedUsers': [_serialize_admin_user(u) for u in banned_users],
+            'logs': logs
+        })
+
+    @app.route('/api/admin/users/<int:user_id>/unban', methods=['POST'])
+    @admin_required
+    def api_admin_unban_user(user_id):
+        admin_name = session.get('username') or 'admin'
+        updated = unban_user_account(user_id, unbanned_by=admin_name)
+        if not updated:
+            return jsonify({'success': False, 'error': 'User not found'}), 404
+        return jsonify({
+            'success': True,
+            'message': f"User '{updated['username']}' has been unbanned and granted direct access.",
+            'user': _serialize_admin_user(updated)
+        })
+
+    @app.route('/api/admin/users/<int:user_id>/ban', methods=['POST'])
+    @admin_required
+    def api_admin_ban_user(user_id):
+        data = request.get_json(silent=True) or {}
+        reason = (data.get('reason') or 'Manually banned by administrator for automated bot activity').strip()
+        admin_name = session.get('username') or 'admin'
+        target = get_user_by_id(user_id)
+        if not target:
+            return jsonify({'success': False, 'error': 'User not found'}), 404
+        if target['role'] == 'admin':
+            return jsonify({'success': False, 'error': 'Administrator accounts cannot be banned.'}), 400
+        updated = ban_user_account(
+            user_id=user_id,
+            reason=reason,
+            risk_score=100,
+            banned_by=f"Admin ({admin_name})"
+        )
+        return jsonify({
+            'success': True,
+            'message': f"User '{target['username']}' has been banned.",
+            'user': _serialize_admin_user(updated)
+        })
 
     @app.route('/api/admin/bookings', methods=['GET'])
     @admin_required

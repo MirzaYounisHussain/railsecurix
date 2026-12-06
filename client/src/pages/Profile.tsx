@@ -33,13 +33,13 @@ import {
 
 const formatMemberSince = (rawDate?: string | Date | null): string => {
   if (!rawDate) {
-    const today = new Date();
-    const dd = String(today.getDate()).padStart(2, "0");
-    const mm = String(today.getMonth() + 1).padStart(2, "0");
-    const yyyy = today.getFullYear();
-    return `${dd}/${mm}/${yyyy}`;
+    return "N/A";
   }
-  const d = new Date(rawDate);
+  let normalized: string | Date = rawDate;
+  if (typeof rawDate === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(rawDate.trim())) {
+    normalized = rawDate.trim().replace(" ", "T") + "Z";
+  }
+  const d = new Date(normalized);
   if (isNaN(d.getTime())) return String(rawDate);
   const dd = String(d.getDate()).padStart(2, "0");
   const mm = String(d.getMonth() + 1).padStart(2, "0");
@@ -48,7 +48,7 @@ const formatMemberSince = (rawDate?: string | Date | null): string => {
 };
 
 const Profile = () => {
-  const { user, logout, updateUser } = useAuth();
+  const { user, logout, updateUser, refreshUser } = useAuth();
   const navigate = useNavigate();
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [trains, setTrains] = useState<Train[]>([]);
@@ -69,6 +69,12 @@ const Profile = () => {
     : user?.id
     ? `railsecurix_profile_${user.id}`
     : null;
+
+  useEffect(() => {
+    if (user && !user.createdAt && !user.created_at) {
+      refreshUser();
+    }
+  }, [user, refreshUser]);
 
   // Initialize editable fields from user or local cache
   useEffect(() => {

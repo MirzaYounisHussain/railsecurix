@@ -1,11 +1,26 @@
-export default function handler(req, res) {
+import { extractSessionToken, resolveUserFromSession } from '../_supabase.js';
+import { isMemBanned } from '../_detector.js';
+
+const memoryUsedUtrs = new Set();
+
+export default async function handler(req, res) {
   // CORS & caching headers
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Authorization');
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
+  }
+
+  let body = req.body || {};
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      body = {};
+    }
   }
 
   const rawAction = req.query?.action || (req.url ? req.url.split('?')[0].split('/').filter(Boolean).pop() : '');
@@ -16,11 +31,23 @@ export default function handler(req, res) {
     // POST /api/bookings/create
     // ------------------------------------------------------------------------
     if (action === 'create') {
+      const sessionToken = extractSessionToken(req);
+      const user = sessionToken ? await resolveUserFromSession(sessionToken) : null;
+      if (user && (user.isBanned || isMemBanned(user.username))) {
+        const reason = user.bannedReason || isMemBanned(user.username)?.bannedReason || 'Automated script / bot activity detected.';
+        return res.status(403).json({
+          success: false,
+          banned: true,
+          username: user.username,
+          bannedReason: reason,
+          error: `Account '${user.username}' is banned: ${reason}`,
+        });
+      }
+
       const pnr = `24${Math.floor(10000000 + Math.random() * 90000000)}`;
       const bookingId = Math.floor(1000 + Math.random() * 9000);
       const bookingRef = `BK-${Date.now().toString(36).toUpperCase()}`;
 
-      const body = req.body || {};
       const passengersRaw = body.passengers || [{ name: 'Traveler', age: 30, gender: 'M' }];
       const travelClass = body.travelClass || '3A';
 
@@ -43,6 +70,39 @@ export default function handler(req, res) {
         totalFare,
         status: 'CONFIRMED',
         passengers
+      });
+    }
+
+    // ------------------------------------------------------------------------
+    // POST /api/bookings/verify-utr
+    // ------------------------------------------------------------------------
+    if (action === 'verify-utr') {
+      const utr = (body.utr || '').trim();
+      const orderId = (body.orderId || '').trim();
+      const amount = Number(body.amount) || 0;
+
+      if (!utr || utr.length !== 12 || !/^\d{12}$/.test(utr) || new Set(utr).size <= 1) {
+        return res.status(400).json({
+          success: false,
+          error: 'Verification Rejected: A valid 12-digit UPI UTR / Reference number is required to confirm payment.'
+        });
+      }
+
+      if (memoryUsedUtrs.has(utr)) {
+        return res.status(400).json({
+          success: false,
+          error: 'This 12-digit UTR number has already been used for another booking.'
+        });
+      }
+
+      memoryUsedUtrs.add(utr);
+      return res.status(200).json({
+        success: true,
+        message: 'UTR verified successfully.',
+        transactionId: `TXN-UPI-${utr}`,
+        utr,
+        orderId,
+        timestamp: new Date().toISOString()
       });
     }
 

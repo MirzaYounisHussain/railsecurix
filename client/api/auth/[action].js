@@ -16,6 +16,7 @@ import {
   clearSessionCookie,
   resolveUserFromSession,
 } from '../_supabase.js';
+import { isMemBanned } from '../_detector.js';
 
 // In-memory fallback for local dev / unconfigured Supabase
 const memoryOtps = new Map();
@@ -522,7 +523,7 @@ export default async function handler(req, res) {
               password_hash: passwordHash,
               role: 'user',
             })
-            .select('id, username, full_name, email, role')
+            .select('id, username, full_name, email, role, created_at')
             .single();
 
           if (!insErr && newUser) {
@@ -532,6 +533,7 @@ export default async function handler(req, res) {
               fullName: newUser.full_name,
               email: newUser.email,
               role: newUser.role || 'user',
+              createdAt: newUser.created_at || new Date().toISOString(),
             };
           }
         } catch {}
@@ -545,6 +547,7 @@ export default async function handler(req, res) {
           fullName: fullName || username,
           email: effectiveEmail,
           role: 'user',
+          createdAt: new Date().toISOString(),
         };
       }
 
@@ -610,28 +613,50 @@ export default async function handler(req, res) {
           fullName: 'Test User',
           email: 'testuser@railsecurix.com',
           role: 'user',
+          createdAt: '2026-09-17T04:50:36Z',
           isDemo: true,
         };
+        let testBanned = isMemBanned('testuser');
         if (supabase) {
           try {
             const { data: seededTest } = await supabase
               .from('users')
-              .select('id, username, full_name, email, role')
+              .select('*')
               .eq('username', 'testuser')
               .maybeSingle();
             if (seededTest) {
+              if (seededTest.is_banned) {
+                testBanned = {
+                  username: seededTest.username,
+                  reason: seededTest.banned_reason || 'Automated mouse-clicking / script behavior detected.',
+                  bannedAt: seededTest.banned_at || null,
+                };
+              }
               user = {
                 id: seededTest.id,
                 username: seededTest.username,
                 fullName: seededTest.full_name,
                 email: seededTest.email,
                 role: seededTest.role || 'user',
+                createdAt: seededTest.created_at || user.createdAt,
               };
             }
           } catch {}
         }
+        if (testBanned) {
+          const reason = testBanned.bannedReason || testBanned.reason || 'Automated script / bot activity detected.';
+          clearSessionCookie(res);
+          return res.status(403).json({
+            success: false,
+            banned: true,
+            username: user.username,
+            bannedReason: reason,
+            bannedAt: testBanned.bannedAt || null,
+            error: `Account '${user.username}' has been banned (${reason}). Please contact an administrator to unban your account.`,
+          });
+        }
+        const sessionToken = 'testuser-session-' + crypto.randomUUID();
         if (supabase && !user.isDemo) {
-          const sessionToken = 'testuser-session-' + crypto.randomUUID();
           try {
             await supabase.from('active_sessions').insert({
               session_token: sessionToken,
@@ -644,7 +669,7 @@ export default async function handler(req, res) {
             });
           } catch {}
         }
-        setSessionCookie(res, JSON.stringify(user));
+        setSessionCookie(res, user.isDemo ? JSON.stringify(user) : sessionToken);
         return res.status(200).json({ success: true, user });
       }
 
@@ -664,13 +689,14 @@ export default async function handler(req, res) {
           fullName: 'Administrator',
           email: 'admin@railsecurix.com',
           role: 'admin',
+          createdAt: '2026-09-17T04:50:36Z',
           isDemo: true,
         };
         if (supabase) {
           try {
             const { data: seededAdmin } = await supabase
               .from('users')
-              .select('id, username, full_name, email, role')
+              .select('*')
               .eq('username', 'admin')
               .maybeSingle();
             if (seededAdmin) {
@@ -680,12 +706,13 @@ export default async function handler(req, res) {
                 fullName: seededAdmin.full_name,
                 email: seededAdmin.email,
                 role: seededAdmin.role || 'admin',
+                createdAt: seededAdmin.created_at || user.createdAt,
               };
             }
           } catch {}
         }
+        const sessionToken = 'admin-session-' + crypto.randomUUID();
         if (supabase && !user.isDemo) {
-          const sessionToken = 'admin-session-' + crypto.randomUUID();
           try {
             await supabase.from('active_sessions').insert({
               session_token: sessionToken,
@@ -698,7 +725,7 @@ export default async function handler(req, res) {
             });
           } catch {}
         }
-        setSessionCookie(res, JSON.stringify(user));
+        setSessionCookie(res, user.isDemo ? JSON.stringify(user) : sessionToken);
         return res.status(200).json({ success: true, user });
       }
 
@@ -706,12 +733,26 @@ export default async function handler(req, res) {
       if (memoryUsers.has(uLower)) {
         const memUser = memoryUsers.get(uLower);
         if (memUser && verifyPassword(password, memUser.passwordHash)) {
+          const memBan = isMemBanned(memUser.username);
+          if (memBan) {
+            const reason = memBan.bannedReason || 'Automated script / bot activity detected.';
+            clearSessionCookie(res);
+            return res.status(403).json({
+              success: false,
+              banned: true,
+              username: memUser.username,
+              bannedReason: reason,
+              bannedAt: memBan.bannedAt || null,
+              error: `Account '${memUser.username}' has been banned (${reason}). Please contact an administrator to unban your account.`,
+            });
+          }
           const user = {
             id: memUser.id,
             username: memUser.username,
             fullName: memUser.fullName,
             email: memUser.email,
             role: memUser.role || 'user',
+            createdAt: memUser.createdAt || null,
           };
           setSessionCookie(res, JSON.stringify(user));
           return res.status(200).json({ success: true, user });
@@ -723,21 +764,38 @@ export default async function handler(req, res) {
         const escapedUsername = username.replace(/[%_\\]/g, '\\$&');
         const { data: dbUser } = await supabase
           .from('users')
-          .select('id, username, full_name, email, password_hash, role')
+          .select('*')
           .ilike('username', escapedUsername)
           .maybeSingle();
 
         if (dbUser && (dbUser.username || '').toLowerCase() === uLower && verifyPassword(password, dbUser.password_hash)) {
+          const memBan = isMemBanned(dbUser.username);
+          if (dbUser.is_banned || memBan) {
+            const reason = dbUser.banned_reason || memBan?.bannedReason || 'Automated mouse-clicking / script behavior detected.';
+            clearSessionCookie(res);
+            return res.status(403).json({
+              success: false,
+              banned: true,
+              username: dbUser.username,
+              bannedReason: reason,
+              bannedAt: dbUser.banned_at || memBan?.bannedAt || null,
+              error: `Account '${dbUser.username}' has been banned (${reason}). Please contact an administrator to unban your account.`,
+            });
+          }
           const user = {
             id: dbUser.id,
             username: dbUser.username,
             fullName: dbUser.full_name,
             email: dbUser.email,
             role: dbUser.role || 'user',
+            createdAt: dbUser.created_at || null,
+            phone: dbUser.phone || '',
+            address: dbUser.address || '',
           };
           const sessionToken = crypto.randomUUID();
+          let sessionSaved = false;
           try {
-            await supabase.from('active_sessions').insert({
+            const { error: sessInsertErr } = await supabase.from('active_sessions').insert({
               session_token: sessionToken,
               user_id: user.id,
               username: user.username,
@@ -746,8 +804,9 @@ export default async function handler(req, res) {
               security_action: 'ALLOW (Normal Access)',
               expires_at: new Date(Date.now() + 86400 * 1000).toISOString(),
             });
+            sessionSaved = !sessInsertErr;
           } catch {}
-          setSessionCookie(res, JSON.stringify(user));
+          setSessionCookie(res, sessionSaved ? sessionToken : JSON.stringify(user));
           return res.status(200).json({ success: true, user });
         }
       }
@@ -769,6 +828,22 @@ export default async function handler(req, res) {
 
       const user = await resolveUserFromSession(sessionToken);
       if (user) {
+        const memBan = isMemBanned(user.username);
+        if (user.isBanned || memBan) {
+          clearSessionCookie(res);
+          return res.status(200).json({
+            authenticated: false,
+            user: null,
+            banned: true,
+            banInfo: {
+              username: user.username,
+              fullName: user.fullName,
+              reason: user.bannedReason || memBan?.bannedReason || 'Automated script / bot activity detected.',
+              bannedAt: user.bannedAt || memBan?.bannedAt || null,
+              score: user.detectionScore || memBan?.detectionScore || 95,
+            },
+          });
+        }
         return res.status(200).json({ authenticated: true, user });
       }
       return res.status(200).json({ authenticated: false, user: null });

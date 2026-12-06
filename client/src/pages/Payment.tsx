@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
+import { useTelemetry } from "@/contexts/TelemetryContext";
 import { api } from "@/services/api";
 import { saveUserBookingLocal, getLocalUserBookings, Booking } from "@/services/bookingService";
 import { Train as TrainType } from "@/services/trainService";
 import { PassengerData } from "@/components/AddPassengerModal";
 import { BookingReviewSidebar } from "@/components/BookingReviewSidebar";
+import { SecurixPayModal, SecurixPayLogo } from "@/components/SecurixPayModal";
 import {
   ArrowLeft,
   CreditCard,
@@ -40,7 +42,12 @@ const defaultTrain: TrainType = {
 export const Payment: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, triggerBanAlert } = useAuth();
+  const { flushAndCheckBan } = useTelemetry();
+
+  useEffect(() => {
+    flushAndCheckBan();
+  }, [flushAndCheckBan]);
 
   const state = (location.state as any) || {};
   const train: TrainType = state.train || defaultTrain;
@@ -66,9 +73,10 @@ export const Payment: React.FC = () => {
   const grandTotal = baseTotal + convenienceFee + travelInsurance;
 
   // Selected payment category and method
-  const [selectedMethod, setSelectedMethod] = useState<string>("ipay");
-  const [selectedGateway, setSelectedGateway] = useState<string>("Paytm");
+  const [selectedMethod, setSelectedMethod] = useState<string>("securixpay");
+  const [selectedGateway, setSelectedGateway] = useState<string>("RailSecurix UPI");
   const [processing, setProcessing] = useState(false);
+  const [isSecurixPayModalOpen, setIsSecurixPayModalOpen] = useState(false);
 
   const getCoachPrefix = (cls: string) => {
     const c = (cls || "").toUpperCase();
@@ -83,7 +91,8 @@ export const Payment: React.FC = () => {
     return "B1";
   };
 
-  const handlePayAndBook = async () => {
+  const handlePayAndBook = async (overrideGateway?: string) => {
+    const activeGateway = overrideGateway || (selectedMethod === "ipay" ? "RailSim iPay" : selectedGateway);
     setProcessing(true);
     const isWL = (status || "").toUpperCase().includes("WL");
     const currentUsername = user?.username || "testuser";
@@ -154,7 +163,7 @@ export const Payment: React.FC = () => {
       const paymentRes = await api.confirmPayment({
         bookingRef: bookingRes.bookingRef || `REF-${bookingRes.bookingId}`,
         amount: grandTotal,
-        method: selectedMethod === "ipay" ? "RailSim iPay" : selectedGateway,
+        method: activeGateway,
       });
 
       const finalStatus = bookingRes.status || assignedBookingStatus;
@@ -228,12 +237,24 @@ export const Payment: React.FC = () => {
           travelInsurance,
           bookingStatus: finalStatus,
           chartStatus: finalChartStatus,
-          paymentMethod: selectedMethod === "ipay" ? "RailSim iPay" : selectedGateway,
+          paymentMethod: activeGateway,
         },
       });
     } catch (err: any) {
       console.error("Booking payment failed:", err);
-      // Fallback simulated success if offline backend
+      if (err?.banned || err?.status === 403 || err?.status === 401) {
+        if (err?.banned || err?.status === 403) {
+          triggerBanAlert(
+            err.banInfo || {
+              username: currentUsername,
+              reason: err?.message || "Your login has been banned because you are using scripts or an extension.",
+              score: 95,
+            }
+          );
+        }
+        return;
+      }
+      // Fallback simulated success ONLY if backend is unreachable (network failure)
       const fallbackPnr = `24${Math.floor(10000000 + Math.random() * 90000000)}`;
       const fallbackId = Math.floor(1000 + Math.random() * 9000);
       const seatStr = allocatedSeats.join(", ");
@@ -300,7 +321,7 @@ export const Payment: React.FC = () => {
           travelInsurance,
           bookingStatus: assignedBookingStatus,
           chartStatus: assignedChartStatus,
-          paymentMethod: selectedMethod === "ipay" ? "RailSim iPay" : selectedGateway,
+          paymentMethod: activeGateway,
         },
       });
     } finally {
@@ -345,6 +366,76 @@ export const Payment: React.FC = () => {
                   <span className="text-lg font-black text-blue-700 dark:text-blue-400">
                     ₹{grandTotal.toFixed(2)}
                   </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Card 0: RailSecurix UPI Premier Card */}
+            <div
+              onClick={() => {
+                setSelectedMethod("securixpay");
+                setSelectedGateway("RailSecurix UPI");
+              }}
+              className={`bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 border cursor-pointer transition shadow-2xs relative overflow-hidden ${
+                selectedMethod === "securixpay"
+                  ? "border-blue-600 ring-2 ring-blue-600/20"
+                  : "border-slate-200/90 dark:border-slate-800 hover:border-slate-300"
+              }`}
+            >
+              <div className="flex items-start gap-4">
+                {/* RailSecurix Vector Logo */}
+                <div className="w-12 h-12 rounded-2xl bg-[#0b2144] border border-blue-900 flex items-center justify-center shrink-0 shadow-xs">
+                  <SecurixPayLogo size={32} />
+                </div>
+
+                <div className="flex-1 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <h4 className="text-sm font-black text-[#0b2144] dark:text-white uppercase tracking-tight flex items-center gap-1.5">
+                        RailSecurix <span className="text-[#f95c19]">UPI</span>
+                      </h4>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300/80 dark:border-emerald-800">
+                        Instant QR • 0% Fee
+                      </span>
+                    </div>
+                    <input
+                      type="radio"
+                      name="paymentGroup"
+                      checked={selectedMethod === "securixpay"}
+                      onChange={() => {
+                        setSelectedMethod("securixpay");
+                        setSelectedGateway("RailSecurix UPI");
+                      }}
+                      className="w-4 h-4 text-blue-600 accent-blue-600"
+                    />
+                  </div>
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Scan &amp; Pay via Any UPI App • No Extra OTP
+                  </p>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
+                    {["GPay", "PhonePe", "Paytm", "BHIM", "Cred"].map((app) => (
+                      <span
+                        key={app}
+                        className="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                      >
+                        {app}
+                      </span>
+                    ))}
+                    {selectedMethod === "securixpay" && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setIsSecurixPayModalOpen(true);
+                        }}
+                        className="ml-auto px-3.5 py-1 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition flex items-center gap-1"
+                      >
+                        <span>Open Live QR Code</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -441,9 +532,10 @@ export const Payment: React.FC = () => {
                 </h4>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-7 gap-2.5">
                 {[
                   { id: "Paytm", label: "Paytm", color: "text-[#002e6e]" },
+                  { id: "RailSecurix UPI", label: "RailSecurix UPI", color: "text-[#0b2144]" },
                   { id: "PayU", label: "PayU", color: "text-[#a6c836]" },
                   { id: "Razorpay", label: "Razorpay", color: "text-[#0c2340]" },
                   { id: "PhonePe", label: "PhonePe", color: "text-[#6739b7]" },
@@ -454,11 +546,18 @@ export const Payment: React.FC = () => {
                     key={item.id}
                     type="button"
                     onClick={() => {
-                      setSelectedMethod("multiple");
-                      setSelectedGateway(item.id);
+                      if (item.id === "RailSecurix UPI") {
+                        setSelectedMethod("securixpay");
+                        setSelectedGateway("RailSecurix UPI");
+                        setIsSecurixPayModalOpen(true);
+                      } else {
+                        setSelectedMethod("multiple");
+                        setSelectedGateway(item.id);
+                      }
                     }}
                     className={`p-3 rounded-2xl border text-center transition flex flex-col items-center justify-center min-h-[72px] cursor-pointer ${
-                      selectedMethod === "multiple" && selectedGateway === item.id
+                      (selectedMethod === "multiple" && selectedGateway === item.id) ||
+                      (selectedMethod === "securixpay" && item.id === "RailSecurix UPI")
                         ? "border-blue-600 bg-blue-50/70 dark:bg-blue-950/60 shadow-xs ring-2 ring-blue-600/20"
                         : "border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:bg-slate-800/60"
                     }`}
@@ -634,13 +733,33 @@ export const Payment: React.FC = () => {
               passengers={passengers}
               isFareCalculated={true}
               travelInsuranceOption={travelInsuranceOption}
-              actionButtonLabel="Pay & Book"
+              actionButtonLabel={selectedMethod === "securixpay" ? "Scan & Pay via RailSecurix UPI" : "Pay & Book"}
               isLoading={processing}
-              onContinueAction={handlePayAndBook}
+              onContinueAction={() => {
+                if (selectedMethod === "securixpay") {
+                  setIsSecurixPayModalOpen(true);
+                } else {
+                  handlePayAndBook();
+                }
+              }}
             />
           </div>
         </div>
       </div>
+
+      {/* SecurixPay White-Label Live UPI QR Gateway Modal */}
+      <SecurixPayModal
+        isOpen={isSecurixPayModalOpen}
+        onClose={() => setIsSecurixPayModalOpen(false)}
+        ticketAmount={grandTotal}
+        onPaymentSuccess={async ({ transactionId, utr, paidAmount, gateway }) => {
+          setIsSecurixPayModalOpen(false);
+          await handlePayAndBook(gateway);
+        }}
+        isProcessing={processing}
+        trainName={train.trainName}
+        trainNumber={String(train.trainNumber)}
+      />
     </div>
   );
 };

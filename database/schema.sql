@@ -10,6 +10,11 @@ CREATE TABLE IF NOT EXISTS users (
     full_name TEXT NOT NULL,
     email TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user', -- 'user' or 'admin'
+    is_banned INTEGER NOT NULL DEFAULT 0,
+    banned_reason TEXT DEFAULT '',
+    banned_at TIMESTAMP NULL,
+    detection_score INTEGER DEFAULT 0,
+    banned_by TEXT DEFAULT '',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -60,6 +65,7 @@ CREATE TABLE IF NOT EXISTS active_sessions (
     security_action TEXT DEFAULT 'ALLOW (Normal Access)',
     keystroke_count INTEGER DEFAULT 0,
     mouse_event_count INTEGER DEFAULT 0,
+    click_count INTEGER DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     last_active TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
@@ -154,4 +160,29 @@ CREATE TABLE IF NOT EXISTS route_cache (
 CREATE INDEX IF NOT EXISTS idx_stations_name ON stations(name);
 CREATE INDEX IF NOT EXISTS idx_stations_city ON stations(city);
 CREATE INDEX IF NOT EXISTS idx_trains_route ON trains(source_code, dest_code);
+
+-- System-wide Runtime Settings (e.g. Detection System Enabled/Disabled)
+CREATE TABLE IF NOT EXISTS system_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by TEXT DEFAULT 'system'
+);
+
+-- Behavioral Bot Detection & Ban Audit Logs
+CREATE TABLE IF NOT EXISTS detection_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
+    username TEXT,
+    session_token TEXT,
+    risk_score INTEGER DEFAULT 0,
+    verdict TEXT NOT NULL,
+    reason TEXT,
+    evidence_json TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_detection_logs_user ON detection_logs(user_id);
+CREATE INDEX IF NOT EXISTS idx_detection_logs_created ON detection_logs(created_at DESC);
 

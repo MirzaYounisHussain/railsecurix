@@ -17,6 +17,7 @@ import {
 import QuickServicesModal from "./QuickServicesModal";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { api } from "@/services/api";
+import { useTelemetry } from "@/contexts/TelemetryContext";
 
 const POPULAR_STATIONS = [
   { name: "NEW DELHI", code: "NDLS", full: "NEW DELHI - NDLS" },
@@ -49,6 +50,7 @@ const CONCESSION_OPTIONS = [
 
 export const SearchForm: React.FC = () => {
   const navigate = useNavigate();
+  const { flushAndCheckBan } = useTelemetry();
 
   const getTodayDate = () => {
     const d = new Date();
@@ -241,7 +243,7 @@ export const SearchForm: React.FC = () => {
     setShowDatePicker(false);
   };
 
-  const handleSearch = (e: React.FormEvent) => {
+  const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     setSearchError(null);
 
@@ -255,6 +257,14 @@ export const SearchForm: React.FC = () => {
 
     if (srcKey === destKey) {
       setSearchError("Source and destination cannot be the same.");
+      return;
+    }
+
+    // Slight verification pause + behavioral mouse-click check at Search Trains
+    await new Promise((r) => setTimeout(r, 450));
+    const banned = await flushAndCheckBan();
+    if (banned) {
+      setSearchError("Your login has been banned because you are using scripts or an extension.");
       return;
     }
 

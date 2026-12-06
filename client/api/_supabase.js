@@ -347,7 +347,7 @@ export async function resolveUserFromSession(sessionToken) {
     try {
       const { data: sessionData, error: sessErr } = await supabase
         .from('active_sessions')
-        .select('session_token, user_id, expires_at, is_revoked, users(id, username, full_name, email, role)')
+        .select('session_token, user_id, expires_at, is_revoked, users(*)')
         .eq('session_token', sessionToken)
         .eq('is_revoked', false)
         .gt('expires_at', new Date().toISOString())
@@ -361,6 +361,13 @@ export async function resolveUserFromSession(sessionToken) {
           fullName: u.full_name,
           email: u.email,
           role: u.role || 'user',
+          createdAt: u.created_at || null,
+          phone: u.phone || '',
+          address: u.address || '',
+          isBanned: Boolean(u.is_banned),
+          bannedReason: u.banned_reason || '',
+          bannedAt: u.banned_at || null,
+          detectionScore: u.detection_score || 0,
           sessionToken,
         };
       }
@@ -373,12 +380,40 @@ export async function resolveUserFromSession(sessionToken) {
   try {
     const parsed = JSON.parse(sessionToken);
     if (parsed && parsed.id && parsed.username) {
+      let dbExtra = {};
+      if (supabase && parsed.id !== 990001 && parsed.id !== 990099 && !parsed.isDemo) {
+        try {
+          const { data: freshUser } = await supabase
+            .from('users')
+            .select('*')
+            .eq('id', parsed.id)
+            .maybeSingle();
+          if (freshUser) {
+            dbExtra = {
+              createdAt: freshUser.created_at || null,
+              phone: freshUser.phone || parsed.phone || '',
+              address: freshUser.address || parsed.address || '',
+              isBanned: Boolean(freshUser.is_banned),
+              bannedReason: freshUser.banned_reason || '',
+              bannedAt: freshUser.banned_at || null,
+              detectionScore: freshUser.detection_score || 0,
+            };
+          }
+        } catch {}
+      }
       return {
         id: parsed.id,
         username: parsed.username,
         fullName: parsed.fullName || parsed.full_name || parsed.username,
         email: parsed.email || `${parsed.username}@example.com`,
         role: parsed.role || 'user',
+        createdAt: dbExtra.createdAt ?? parsed.createdAt ?? parsed.created_at ?? null,
+        phone: dbExtra.phone ?? parsed.phone ?? '',
+        address: dbExtra.address ?? parsed.address ?? '',
+        isBanned: Boolean(dbExtra.isBanned),
+        bannedReason: dbExtra.bannedReason || '',
+        bannedAt: dbExtra.bannedAt || null,
+        detectionScore: dbExtra.detectionScore || 0,
         sessionToken,
       };
     }
@@ -394,6 +429,8 @@ export async function resolveUserFromSession(sessionToken) {
       fullName: 'Test User',
       email: 'testuser@railsecurix.com',
       role: 'user',
+      createdAt: null,
+      isBanned: false,
       sessionToken,
     };
   }

@@ -39,6 +39,12 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     err.status = response.status;
     err.cooldownRemaining = data.cooldownRemaining;
     err.hasActiveOtp = data.hasActiveOtp;
+    err.banned = Boolean(data.banned);
+    err.banInfo = data.banInfo || (data.banned ? {
+      username: data.username,
+      reason: data.bannedReason || errorMsg,
+      bannedAt: data.bannedAt,
+    } : undefined);
     throw err;
   }
 
@@ -48,12 +54,23 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 // --------------------------------------------------------------------------
 // Authentication
 // --------------------------------------------------------------------------
+export interface BanInfo {
+  username: string;
+  fullName?: string;
+  reason: string;
+  bannedAt?: string | null;
+  score?: number;
+  signals?: Array<{ feature: string; weight: number; verdict: string }>;
+  stats?: Record<string, any>;
+}
+
 export interface UserProfile {
   id: number;
   username: string;
   fullName: string;
   email: string;
   role: 'user' | 'admin';
+  isBanned?: boolean;
   createdAt?: string;
   created_at?: string;
   phone?: string;
@@ -177,7 +194,7 @@ export const api = {
     return request('/auth/logout', { method: 'POST' });
   },
 
-  async getMe(): Promise<{ authenticated: boolean; user: UserProfile | null }> {
+  async getMe(): Promise<{ authenticated: boolean; user: UserProfile | null; banned?: boolean; banInfo?: BanInfo | null }> {
     return request('/auth/me');
   },
 
@@ -279,6 +296,19 @@ export const api = {
     });
   },
 
+  async verifyUtr(payload: { utr: string; orderId?: string; amount?: number }): Promise<{
+    success: boolean;
+    transactionId: string;
+    utr: string;
+    orderId?: string;
+    message?: string;
+  }> {
+    return request('/bookings/verify-utr', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   async confirmPayment(payload: { bookingRef?: string; amount?: number; method: string }): Promise<{
     success: boolean;
     transactionId: string;
@@ -301,10 +331,21 @@ export const api = {
   },
 
   // Behavioral Telemetry & Adaptive Defense
-  async sendTelemetry(events: { keystrokes?: any[]; mouse?: any[]; dwell?: any }): Promise<{ status: string }> {
+  async sendTelemetry(
+    events: { keystrokes?: any[]; mouse?: any[]; clicks?: any[]; scrolls?: any[]; dwell?: any; enforce?: boolean },
+    keepalive = false
+  ): Promise<{
+    status: string;
+    banned?: boolean;
+    detectionEnabled?: boolean;
+    riskScore?: number;
+    securityAction?: string;
+    banInfo?: BanInfo | null;
+  }> {
     return request('/telemetry/event', {
       method: 'POST',
       body: JSON.stringify(events),
+      ...(keepalive ? { keepalive: true } : {}),
     });
   },
 
@@ -312,6 +353,9 @@ export const api = {
     sessionToken: string;
     riskScore: number;
     securityAction: string;
+    detectionEnabled?: boolean;
+    banned?: boolean;
+    banInfo?: BanInfo | null;
     telemetryStats: any;
     explainability: Array<{ feature: string; weight: number; verdict: string }>;
   }> {
@@ -332,6 +376,45 @@ export const api = {
 
   async getAdminUsers(): Promise<any[]> {
     return request('/admin/users');
+  },
+
+  async getAdminDetectionStatus(): Promise<{
+    enabled: boolean;
+    updatedAt: string | null;
+    updatedBy: string;
+    bannedCount: number;
+    bannedUsers: any[];
+    logs: any[];
+  }> {
+    return request('/admin/detection/status');
+  },
+
+  async toggleAdminDetection(enabled: boolean): Promise<{
+    success: boolean;
+    enabled: boolean;
+    updatedAt: string | null;
+    updatedBy: string;
+    message: string;
+  }> {
+    return request('/admin/detection/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
+  async getAdminBannedUsers(): Promise<{ bannedUsers: any[]; logs: any[] }> {
+    return request('/admin/detection/banned');
+  },
+
+  async unbanAdminUser(userId: number): Promise<{ success: boolean; message: string; user: any }> {
+    return request(`/admin/users/${userId}/unban`, { method: 'POST' });
+  },
+
+  async banAdminUser(userId: number, reason?: string): Promise<{ success: boolean; message: string; user: any }> {
+    return request(`/admin/users/${userId}/ban`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
   },
 
   async getAdminBookings(): Promise<any[]> {

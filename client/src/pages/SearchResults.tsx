@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { searchTrains, Train as TrainType } from "@/services/trainService";
+import { useTelemetry } from "@/contexts/TelemetryContext";
 import TrainCard from "@/components/TrainCard";
 import QuickServicesModal from "@/components/QuickServicesModal";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
@@ -112,6 +113,7 @@ const SORT_OPTIONS = [
 export const SearchResults: React.FC = () => {
   const [params] = useSearchParams();
   const navigate = useNavigate();
+  const { flushAndCheckBan } = useTelemetry();
 
   const sourceParam = params.get("source") || "JAMMU TAWI - JAT";
   const destParam = params.get("destination") || "NEW DELHI - NDLS";
@@ -162,6 +164,13 @@ export const SearchResults: React.FC = () => {
   useEffect(() => {
     const fetchResults = async () => {
       setSearchError(null);
+      const banned = await flushAndCheckBan();
+      if (banned) {
+        setTrains([]);
+        setLoading(false);
+        setSearchError("Your login has been banned because you are using scripts or an extension.");
+        return;
+      }
       if (!source.trim() || !destination.trim()) {
         setTrains([]);
         setLoading(false);

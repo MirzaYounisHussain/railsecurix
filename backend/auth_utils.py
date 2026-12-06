@@ -5,9 +5,10 @@ Strictly verifies roles server-side to prevent unauthorized access.
 
 from functools import wraps
 from flask import session, redirect, url_for, flash, abort, render_template, request, jsonify
+from database.db import get_user_by_id
 
 def login_required(f):
-    """Ensure user is signed in before accessing protected routes."""
+    """Ensure user is signed in and not banned before accessing protected routes."""
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if 'user_id' not in session:
@@ -15,6 +16,24 @@ def login_required(f):
                 return jsonify({'error': 'Unauthorized', 'message': 'Please log in to continue.'}), 401
             flash('Please log in to continue.', 'warning')
             return redirect(url_for('login'))
+
+        user = get_user_by_id(session['user_id'])
+        if user and ('is_banned' in user.keys()) and int(user['is_banned'] or 0) == 1:
+            reason = user['banned_reason'] or 'Automated script / bot activity detected.'
+            username = user['username']
+            for k in ('user_id', 'username', 'role', 'full_name', 'email'):
+                session.pop(k, None)
+            if request.path.startswith('/api/'):
+                return jsonify({
+                    'error': 'Account Banned',
+                    'banned': True,
+                    'username': username,
+                    'bannedReason': reason,
+                    'message': f"Account '{username}' is banned: {reason}"
+                }), 403
+            flash(f"Account '{username}' has been banned: {reason}", 'danger')
+            return redirect(url_for('login'))
+
         return f(*args, **kwargs)
     return decorated_function
 

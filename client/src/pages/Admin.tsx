@@ -14,8 +14,9 @@ import {
   regenerateSchedulesFor30Days,
 } from "@/services/trainService";
 import { getAllBookings, Booking } from "@/services/bookingService";
+import { api } from "@/services/api";
 import Loader from "@/components/Loader";
-import { Plus, Pencil, Trash2, X, TicketCheck, Calendar, CheckCircle, AlertCircle, RefreshCw, BarChart3, Users as UsersIcon, TrendingUp } from "lucide-react";
+import { Plus, Pencil, Trash2, X, TicketCheck, Calendar, CheckCircle, AlertCircle, RefreshCw, BarChart3, Users as UsersIcon, TrendingUp, ShieldAlert, ShieldCheck, Ban, Unlock, MousePointerClick } from "lucide-react";
 
 // Remove this entire line and all content after line 638 below
 
@@ -42,8 +43,15 @@ const Admin = () => {
   const [trains, setTrains] = useState<Train[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [schedules, setSchedules] = useState<TrainSchedule[]>([]);
+  const [adminUsers, setAdminUsers] = useState<any[]>([]);
+  const [bannedUsers, setBannedUsers] = useState<any[]>([]);
+  const [detectionLogs, setDetectionLogs] = useState<any[]>([]);
+  const [detectionEnabled, setDetectionEnabled] = useState<boolean>(true);
+  const [detectionUpdatedBy, setDetectionUpdatedBy] = useState<string>("system");
+  const [togglingDetection, setTogglingDetection] = useState<boolean>(false);
+  const [actionUserId, setActionUserId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<"trains" | "bookings" | "schedules" | "analytics" | "users">("trains");
+  const [tab, setTab] = useState<"detection" | "trains" | "bookings" | "schedules" | "analytics" | "users">("detection");
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Train | null>(null);
   const [form, setForm] = useState(emptyTrain);
@@ -57,12 +65,29 @@ const Admin = () => {
   const [trainSchedules, setTrainSchedules] = useState<TrainSchedule[]>([]);
   const [regeneratingTrainId, setRegeneratingTrainId] = useState<string | null>(null);
 
+  const loadDetectionAndUsers = async () => {
+    try {
+      const [detStatus, usersRes] = await Promise.all([
+        api.getAdminDetectionStatus(),
+        api.getAdminUsers(),
+      ]);
+      setDetectionEnabled(Boolean(detStatus.enabled));
+      setDetectionUpdatedBy(detStatus.updatedBy || "system");
+      setBannedUsers(detStatus.bannedUsers || []);
+      setDetectionLogs(detStatus.logs || []);
+      setAdminUsers(Array.isArray(usersRes) ? usersRes : []);
+    } catch (err) {
+      console.warn("Could not load detection status / users:", err);
+    }
+  };
+
   const loadData = async () => {
     setLoading(true);
     try {
       const [t, b] = await Promise.all([getAllTrains(), getAllBookings()]);
       setTrains(t);
       setBookings(b);
+      await loadDetectionAndUsers();
       
       // Load all schedules with error handling
       try {
@@ -89,7 +114,55 @@ const Admin = () => {
   // Show message with auto-dismiss
   const showMessage = (type: "success" | "error", text: string) => {
     setMessage({ type, text });
-    setTimeout(() => setMessage(null), 3000);
+    setTimeout(() => setMessage(null), 4000);
+  };
+
+  // ============ DETECTION SYSTEM CONTROLS ============
+  const handleToggleDetection = async (enable: boolean) => {
+    setTogglingDetection(true);
+    try {
+      const res = await api.toggleAdminDetection(enable);
+      setDetectionEnabled(Boolean(res.enabled));
+      setDetectionUpdatedBy(res.updatedBy || "admin");
+      showMessage(
+        "success",
+        res.enabled
+          ? "Detection System ENABLED — automated script/mouse-click detection is active."
+          : "Detection System DISABLED — users can book without automated bot blocking."
+      );
+      await loadDetectionAndUsers();
+    } catch (error: any) {
+      showMessage("error", error?.message || "Failed to update detection system state.");
+    } finally {
+      setTogglingDetection(false);
+    }
+  };
+
+  const handleUnbanUser = async (userId: number, username: string) => {
+    setActionUserId(userId);
+    try {
+      await api.unbanAdminUser(userId);
+      showMessage("success", `User "${username}" has been unbanned and granted direct access.`);
+      await loadDetectionAndUsers();
+    } catch (error: any) {
+      showMessage("error", error?.message || "Failed to unban user.");
+    } finally {
+      setActionUserId(null);
+    }
+  };
+
+  const handleBanUser = async (userId: number, username: string) => {
+    if (!confirm(`Ban user "${username}" from accessing and booking on RailSecurix?`)) return;
+    setActionUserId(userId);
+    try {
+      await api.banAdminUser(userId, "Manually banned by administrator");
+      showMessage("success", `User "${username}" has been banned.`);
+      await loadDetectionAndUsers();
+    } catch (error: any) {
+      showMessage("error", error?.message || "Failed to ban user.");
+    } finally {
+      setActionUserId(null);
+    }
   };
 
   // Calculate statistics
@@ -224,7 +297,48 @@ const Admin = () => {
 
   return (
     <div className="container mx-auto max-w-5xl animate-fade-in px-4 py-10">
-      <h1 className="mb-6 text-2xl font-bold">Admin Panel</h1>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold">Admin Panel</h1>
+          <p className="text-xs text-muted-foreground">
+            RailSecurix Operations &amp; Behavioral Bot Detection Control Center
+          </p>
+        </div>
+        <div className="flex items-center gap-2 rounded-xl border bg-card px-3.5 py-2 shadow-xs">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold ${
+              detectionEnabled
+                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+            }`}
+          >
+            {detectionEnabled ? <ShieldCheck className="h-3.5 w-3.5" /> : <ShieldAlert className="h-3.5 w-3.5" />}
+            Detection: {detectionEnabled ? "ENABLED" : "DISABLED"}
+          </span>
+          <button
+            onClick={() => handleToggleDetection(true)}
+            disabled={togglingDetection || detectionEnabled}
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              detectionEnabled
+                ? "bg-emerald-600 text-white opacity-90 cursor-default"
+                : "bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+            }`}
+          >
+            Enable Detection
+          </button>
+          <button
+            onClick={() => handleToggleDetection(false)}
+            disabled={togglingDetection || !detectionEnabled}
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              !detectionEnabled
+                ? "bg-rose-600 text-white opacity-90 cursor-default"
+                : "bg-secondary hover:bg-rose-600 hover:text-white text-secondary-foreground cursor-pointer"
+            }`}
+          >
+            Disable Detection
+          </button>
+        </div>
+      </div>
 
       {/* Message Alert */}
       {message && (
@@ -246,6 +360,24 @@ const Admin = () => {
 
       {/* Tabs */}
       <div className="mb-6 flex gap-2 flex-wrap">
+        <button
+          onClick={() => {
+            setTab("detection");
+            loadDetectionAndUsers();
+          }}
+          className={`rounded-lg px-4 py-2 text-sm font-medium transition flex items-center gap-2 ${
+            tab === "detection"
+              ? "bg-primary text-primary-foreground"
+              : "bg-secondary text-secondary-foreground"
+          }`}
+        >
+          <ShieldAlert className="h-4 w-4" /> Detection System
+          {bannedUsers.length > 0 && (
+            <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+              {bannedUsers.length}
+            </span>
+          )}
+        </button>
         <button
           onClick={() => setTab("trains")}
           className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
@@ -297,6 +429,224 @@ const Admin = () => {
           <UsersIcon className="h-4 w-4" /> Users
         </button>
       </div>
+
+      {/* DETECTION SYSTEM TAB */}
+      {tab === "detection" && (
+        <div className="space-y-6">
+          {/* Control Panel + Summary Cards */}
+          <div className="grid gap-4 md:grid-cols-4">
+            <div className="rounded-xl border bg-card p-5 md:col-span-2 flex flex-col justify-between gap-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-bold text-base flex items-center gap-2">
+                    <MousePointerClick className="h-5 w-5 text-primary" />
+                    Mouse-Click &amp; Script Detection System
+                  </h2>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Analyzes mouse click trajectories, zero-approach pointer jumps, press-release timing, and interaction cadence. Last updated by <strong>{detectionUpdatedBy}</strong>.
+                  </p>
+                </div>
+                <span
+                  className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold ${
+                    detectionEnabled
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                      : "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                  }`}
+                >
+                  {detectionEnabled ? "ACTIVE" : "DISABLED"}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  onClick={() => handleToggleDetection(true)}
+                  disabled={togglingDetection || detectionEnabled}
+                  className={`flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition ${
+                    detectionEnabled
+                      ? "bg-emerald-600 text-white ring-2 ring-emerald-500/30 cursor-default"
+                      : "bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                  }`}
+                >
+                  <ShieldCheck className="h-4 w-4" /> Enable Detection System
+                </button>
+                <button
+                  onClick={() => handleToggleDetection(false)}
+                  disabled={togglingDetection || !detectionEnabled}
+                  className={`flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition ${
+                    !detectionEnabled
+                      ? "bg-rose-600 text-white ring-2 ring-rose-500/30 cursor-default"
+                      : "bg-secondary hover:bg-rose-600 hover:text-white text-secondary-foreground cursor-pointer"
+                  }`}
+                >
+                  <Ban className="h-4 w-4" /> Disable Detection System
+                </button>
+                <button
+                  onClick={loadDetectionAndUsers}
+                  className="ml-auto flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium hover:bg-secondary transition cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Refresh
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-xl border bg-card p-5">
+              <p className="text-xs font-semibold uppercase text-muted-foreground">Banned / Blocked Users</p>
+              <p className="mt-2 text-3xl font-bold text-rose-600">{bannedUsers.length}</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Held until admin unbans
+              </p>
+            </div>
+
+            <div className="rounded-xl border bg-card p-5">
+              <p className="text-xs font-semibold uppercase text-muted-foreground">Allowed Users (Direct Access)</p>
+              <p className="mt-2 text-3xl font-bold text-emerald-600">
+                {adminUsers.filter(u => !u.isBanned && u.role !== "admin").length}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Normal travelers active
+              </p>
+            </div>
+          </div>
+
+          {/* Blocked / Banned Accounts Section */}
+          <div className="rounded-xl border bg-card p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-base flex items-center gap-2 text-rose-600 dark:text-rose-400">
+                  <Ban className="h-5 w-5" />
+                  Blocked &amp; Banned Users ({bannedUsers.length})
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Accounts detected using automated scripts or extensions are banned here. Admin decides whether to unban or keep banned.
+                </p>
+              </div>
+            </div>
+
+            {bannedUsers.length === 0 ? (
+              <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+                No users are currently banned. When the Detection System catches automated script/mouse-click activity, the account will appear here.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {bannedUsers.map((u) => (
+                  <div
+                    key={u.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50/50 dark:bg-rose-950/20 p-4"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-sm">{u.username}</span>
+                        <span className="text-xs text-muted-foreground">({u.fullName || u.full_name})</span>
+                        <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                          BANNED • Score {u.detectionScore || u.detection_score || 90}/100
+                        </span>
+                      </div>
+                      <p className="text-xs text-rose-700 dark:text-rose-300 font-medium">
+                        Reason: {u.bannedReason || u.banned_reason || "Automated script / mouse-click anomaly detected"}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Email: {u.email} • Detected by: {u.bannedBy || u.banned_by || "Detection System"}
+                        {u.bannedAt || u.banned_at ? ` • Banned at: ${u.bannedAt || u.banned_at}` : ""}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="rounded-lg border border-rose-300 dark:border-rose-800 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                        Remain Banned
+                      </span>
+                      <button
+                        onClick={() => handleUnbanUser(u.id, u.username)}
+                        disabled={actionUserId === u.id}
+                        className="flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white transition cursor-pointer disabled:opacity-50"
+                      >
+                        <Unlock className="h-3.5 w-3.5" />
+                        {actionUserId === u.id ? "Unbanning..." : "Unban User"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Direct Access Users Summary */}
+          <div className="rounded-xl border bg-card p-6">
+            <h3 className="font-bold text-base mb-1 flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
+              <CheckCircle className="h-5 w-5" />
+              Non-Bot Users with Direct Access ({adminUsers.filter(u => !u.isBanned && u.role !== "admin").length})
+            </h3>
+            <p className="text-xs text-muted-foreground mb-4">
+              Registered traveler accounts not flagged for automation continue booking normally.
+            </p>
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              {adminUsers.filter(u => !u.isBanned && u.role !== "admin").length === 0 ? (
+                <p className="text-sm text-muted-foreground">No active traveler accounts found.</p>
+              ) : (
+                adminUsers
+                  .filter(u => !u.isBanned && u.role !== "admin")
+                  .map((u) => (
+                    <div
+                      key={u.id}
+                      className="flex items-center justify-between rounded-lg border bg-secondary/20 px-4 py-2.5 text-sm"
+                    >
+                      <div>
+                        <span className="font-semibold">{u.username}</span>{" "}
+                        <span className="text-xs text-muted-foreground">({u.fullName}) • {u.email}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                          Direct Access
+                        </span>
+                        <button
+                          onClick={() => handleBanUser(u.id, u.username)}
+                          disabled={actionUserId === u.id}
+                          className="rounded-lg border border-rose-300 px-2.5 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-600 hover:text-white transition cursor-pointer"
+                        >
+                          Ban
+                        </button>
+                      </div>
+                    </div>
+                  ))
+              )}
+            </div>
+          </div>
+
+          {/* Recent Detection & Admin Action Logs */}
+          <div className="rounded-xl border bg-card p-6">
+            <h3 className="font-bold text-base mb-3">Detection &amp; Enforcement Audit Log</h3>
+            {detectionLogs.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No detection events recorded yet.</p>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto">
+                {detectionLogs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-secondary/30 px-3.5 py-2.5 text-xs"
+                  >
+                    <div>
+                      <span
+                        className={`inline-block rounded px-2 py-0.5 font-bold mr-2 ${
+                          log.verdict === "BOT_DETECTED_BANNED"
+                            ? "bg-rose-600 text-white"
+                            : log.verdict === "UNBANNED_BY_ADMIN"
+                            ? "bg-emerald-600 text-white"
+                            : "bg-slate-600 text-white"
+                        }`}
+                      >
+                        {log.verdict}
+                      </span>
+                      <span className="font-bold">{log.username || "system"}</span>
+                      {log.risk_score > 0 && (
+                        <span className="ml-2 text-rose-600 font-semibold">Risk: {log.risk_score}/100</span>
+                      )}
+                      <p className="text-muted-foreground mt-1">{log.reason}</p>
+                    </div>
+                    <span className="text-[11px] text-muted-foreground">{log.created_at}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* TRAINS TAB */}
       {tab === "trains" && (
@@ -921,8 +1271,8 @@ const Admin = () => {
             <div className="rounded-xl border bg-card p-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm text-muted-foreground mb-1">Total Passengers</p>
-                  <p className="text-3xl font-bold">{new Set(bookings.map(b => b.passengerName)).size}</p>
+                  <p className="text-sm text-muted-foreground mb-1">Registered Accounts</p>
+                  <p className="text-3xl font-bold">{adminUsers.length}</p>
                 </div>
                 <UsersIcon className="h-8 w-8 text-primary opacity-20" />
               </div>
@@ -930,64 +1280,93 @@ const Admin = () => {
             <div className="rounded-xl border bg-card p-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm text-muted-foreground mb-1">Active Travelers</p>
-                  <p className="text-3xl font-bold">{bookings.length}</p>
+                  <p className="text-sm text-muted-foreground mb-1">Direct Access Users</p>
+                  <p className="text-3xl font-bold text-emerald-600">
+                    {adminUsers.filter(u => !u.isBanned).length}
+                  </p>
                 </div>
-                <TrendingUp className="h-8 w-8 text-green-500 opacity-20" />
+                <CheckCircle className="h-8 w-8 text-green-500 opacity-20" />
               </div>
             </div>
             <div className="rounded-xl border bg-card p-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm text-muted-foreground mb-1">Repeat Passengers</p>
-                  <p className="text-3xl font-bold">
-                    {bookings.length > 0
-                      ? Object.values(
-                          bookings.reduce((acc: Record<string, number>, b) => {
-                            const key = b.passengerName;
-                            acc[key] = (acc[key] || 0) + 1;
-                            return acc;
-                          }, {})
-                        ).filter(count => count > 1).length
-                      : 0}
+                  <p className="text-sm text-muted-foreground mb-1">Banned Accounts</p>
+                  <p className="text-3xl font-bold text-rose-600">
+                    {adminUsers.filter(u => u.isBanned).length}
                   </p>
                 </div>
-                <CheckCircle className="h-8 w-8 text-blue-500 opacity-20" />
+                <Ban className="h-8 w-8 text-rose-500 opacity-20" />
               </div>
             </div>
           </div>
 
-          {/* User List */}
+          {/* Registered Users List */}
           <div className="rounded-xl border bg-card p-6">
-            <h3 className="font-bold mb-4">Registered Users</h3>
+            <h3 className="font-bold mb-4">Registered Users &amp; Access Status</h3>
             <div className="space-y-2 max-h-96 overflow-y-auto">
-              {bookings.length === 0 ? (
-                <p className="text-sm text-muted-foreground py-4">No users yet</p>
+              {adminUsers.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-4">No registered users found</p>
               ) : (
-                Array.from(
-                  new Map(bookings.map(b => [b.passengerName, b])).values()
-                ).map((b, idx) => {
-                  const userBookings = bookings.filter(booking => booking.passengerName === b.passengerName);
-                  return (
-                    <div
-                      key={idx}
-                      className="flex items-center justify-between p-3 bg-secondary/20 rounded-lg text-sm"
-                    >
-                      <div>
-                        <p className="font-medium">{b.passengerName}</p>
-                        <p className="text-xs text-muted-foreground">Age: {b.age} • {b.gender}</p>
-                        <p className="text-xs text-muted-foreground mt-1">
-                          🎫 PNR: {b.PNR}
-                        </p>
-                      </div>
-                      <div className="text-right">
-                        <span className="inline-block bg-primary/10 text-primary px-2 py-1 rounded text-xs font-medium">
-                          {userBookings.length} booking{userBookings.length !== 1 ? 's' : ''}
+                adminUsers.map((u) => (
+                  <div
+                    key={u.id}
+                    className={`flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg text-sm border ${
+                      u.isBanned
+                        ? "bg-rose-50/60 dark:bg-rose-950/20 border-rose-200 dark:border-rose-900"
+                        : "bg-secondary/20 border-transparent"
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <p className="font-bold">{u.username}</p>
+                        <span className="text-xs text-muted-foreground">({u.fullName})</span>
+                        <span className="rounded bg-primary/10 px-2 py-0.5 text-[10px] font-bold uppercase text-primary">
+                          {u.role}
                         </span>
                       </div>
+                      <p className="text-xs text-muted-foreground">
+                        {u.email} • {u.totalBookings ?? 0} booking{(u.totalBookings ?? 0) !== 1 ? "s" : ""}
+                      </p>
+                      {u.isBanned && u.bannedReason && (
+                        <p className="text-xs text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                          Banned: {u.bannedReason}
+                        </p>
+                      )}
                     </div>
-                  );
-                })
+                    <div className="flex items-center gap-2">
+                      {u.isBanned ? (
+                        <>
+                          <span className="rounded-full bg-rose-600 px-2.5 py-1 text-xs font-bold text-white">
+                            Banned
+                          </span>
+                          <button
+                            onClick={() => handleUnbanUser(u.id, u.username)}
+                            disabled={actionUserId === u.id}
+                            className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1 text-xs font-bold text-white transition cursor-pointer"
+                          >
+                            {actionUserId === u.id ? "..." : "Unban"}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                            Direct Access
+                          </span>
+                          {u.role !== "admin" && (
+                            <button
+                              onClick={() => handleBanUser(u.id, u.username)}
+                              disabled={actionUserId === u.id}
+                              className="rounded-lg border border-rose-300 px-2.5 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-600 hover:text-white transition cursor-pointer"
+                            >
+                              Ban
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))
               )}
             </div>
           </div>
