@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { api, UserProfile, BanInfo } from '@/services/api';
 
 interface AuthContextType {
@@ -31,27 +31,63 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setBanAlert(null);
   }, []);
 
-  const refreshUser = async () => {
+  const refreshInFlightRef = useRef(false);
+
+  const refreshUser = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     try {
       const res = await api.getMe();
       if (res.banned && res.banInfo) {
         setUser(null);
-        setBanAlert(res.banInfo);
+        setBanAlert((prev) =>
+          prev && JSON.stringify(prev) === JSON.stringify(res.banInfo) ? prev : res.banInfo!
+        );
       } else if (res.authenticated && res.user) {
-        setUser(res.user);
+        setBanAlert(null);
+        setUser((prev) =>
+          prev && JSON.stringify(prev) === JSON.stringify(res.user) ? prev : res.user
+        );
       } else {
-        setUser(null);
+        setUser((prev) => (prev === null ? prev : null));
       }
-    } catch (err) {
-      setUser(null);
+    } catch {
+      // Keep current state on transient network failure during background polling
     } finally {
+      refreshInFlightRef.current = false;
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     refreshUser();
-  }, []);
+  }, [refreshUser]);
+
+  const hasActiveSessionOrBan = Boolean(user || banAlert);
+
+  // Auto-sync session, profile updates, and ban/unban status every 2 seconds without manual page reload
+  useEffect(() => {
+    const syncIfVisible = () => {
+      if (document.visibilityState === 'visible') {
+        refreshUser();
+      }
+    };
+
+    window.addEventListener('focus', syncIfVisible);
+    document.addEventListener('visibilitychange', syncIfVisible);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && hasActiveSessionOrBan) {
+        refreshUser();
+      }
+    }, 2000);
+
+    return () => {
+      window.removeEventListener('focus', syncIfVisible);
+      document.removeEventListener('visibilitychange', syncIfVisible);
+      window.clearInterval(intervalId);
+    };
+  }, [refreshUser, hasActiveSessionOrBan]);
 
   const login = async (username: string, password: string): Promise<UserProfile | null> => {
     const res = await api.login(username, password);

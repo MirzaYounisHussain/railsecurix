@@ -96,23 +96,49 @@ const Profile = () => {
       return;
     }
 
-    const loadData = async () => {
+    let cancelled = false;
+    let inFlight = false;
+    const loadData = async (isInitial = false) => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const userKey = user?.username || (user?.id ? String(user.id) : "testuser");
         const [b, t] = await Promise.all([
           getUserBookings(userKey),
           getAllTrains(),
         ]);
-        setBookings(b || []);
-        setTrains(t || []);
+        if (!cancelled) {
+          setBookings(b || []);
+          setTrains(t || []);
+        }
       } catch (error) {
         console.error("Error loading profile data:", error);
       } finally {
-        setLoading(false);
+        inFlight = false;
+        if (isInitial && !cancelled) setLoading(false);
       }
     };
 
-    loadData();
+    loadData(true);
+
+    const handleSync = () => {
+      if (document.visibilityState === "visible") {
+        loadData(false);
+      }
+    };
+
+    window.addEventListener("focus", handleSync);
+    window.addEventListener("storage", handleSync);
+    document.addEventListener("visibilitychange", handleSync);
+    const intervalId = window.setInterval(handleSync, 2000);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", handleSync);
+      window.removeEventListener("storage", handleSync);
+      document.removeEventListener("visibilitychange", handleSync);
+      window.clearInterval(intervalId);
+    };
   }, [user, navigate]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {

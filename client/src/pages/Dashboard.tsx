@@ -14,13 +14,47 @@ const Dashboard = () => {
 
   useEffect(() => {
     if (!user) return;
+    let cancelled = false;
+    let inFlight = false;
     const userKey = user.username || String(user.id);
-    Promise.all([getUserBookings(userKey), getAllTrains()])
-      .then(([b, t]) => {
-        setBookings(b);
-        setTrains(t);
-      })
-      .finally(() => setLoading(false));
+
+    const loadData = (isInitial = false) => {
+      if (inFlight) return;
+      inFlight = true;
+      Promise.all([getUserBookings(userKey), getAllTrains()])
+        .then(([b, t]) => {
+          if (!cancelled) {
+            setBookings(b);
+            setTrains(t);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+          if (isInitial && !cancelled) setLoading(false);
+        });
+    };
+
+    loadData(true);
+
+    const handleSync = () => {
+      if (document.visibilityState === "visible") {
+        loadData(false);
+      }
+    };
+
+    window.addEventListener("focus", handleSync);
+    window.addEventListener("storage", handleSync);
+    document.addEventListener("visibilitychange", handleSync);
+    const intervalId = window.setInterval(handleSync, 2000);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", handleSync);
+      window.removeEventListener("storage", handleSync);
+      document.removeEventListener("visibilitychange", handleSync);
+      window.clearInterval(intervalId);
+    };
   }, [user]);
 
   const handleCancel = async (booking: Booking) => {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   getAllTrains,
   addTrain,
@@ -51,6 +51,9 @@ const Admin = () => {
   const [togglingDetection, setTogglingDetection] = useState<boolean>(false);
   const [actionUserId, setActionUserId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const refreshInFlightRef = useRef(false);
   const [tab, setTab] = useState<"detection" | "trains" | "bookings" | "schedules" | "analytics" | "users">("detection");
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Train | null>(null);
@@ -65,7 +68,7 @@ const Admin = () => {
   const [trainSchedules, setTrainSchedules] = useState<TrainSchedule[]>([]);
   const [regeneratingTrainId, setRegeneratingTrainId] = useState<string | null>(null);
 
-  const loadDetectionAndUsers = async () => {
+  const loadDetectionAndUsers = useCallback(async () => {
     try {
       const [detStatus, usersRes] = await Promise.all([
         api.getAdminDetectionStatus(),
@@ -76,10 +79,27 @@ const Admin = () => {
       setBannedUsers(detStatus.bannedUsers || []);
       setDetectionLogs(detStatus.logs || []);
       setAdminUsers(Array.isArray(usersRes) ? usersRes : []);
+      setLastUpdated(new Date());
     } catch (err) {
       console.warn("Could not load detection status / users:", err);
     }
-  };
+  }, []);
+
+  const refreshLiveData = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    setIsRefreshing(true);
+    try {
+      const [b] = await Promise.all([
+        getAllBookings().catch(() => null),
+        loadDetectionAndUsers(),
+      ]);
+      if (b) setBookings(b);
+    } finally {
+      refreshInFlightRef.current = false;
+      setIsRefreshing(false);
+    }
+  }, [loadDetectionAndUsers]);
 
   const loadData = async () => {
     setLoading(true);
@@ -99,6 +119,7 @@ const Admin = () => {
         console.warn("Could not load schedules - collection may not exist yet:", error);
         setSchedules([]);
       }
+      setLastUpdated(new Date());
     } catch (error) {
       console.error("Error loading admin data:", error);
       showMessage("error", "Failed to load data. Please refresh.");
@@ -110,6 +131,30 @@ const Admin = () => {
   useEffect(() => {
     loadData();
   }, []);
+
+  // Auto-refresh Admin Dashboard every 2 seconds while tab is visible + on tab focus
+  useEffect(() => {
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        refreshLiveData();
+      }
+    };
+
+    window.addEventListener("focus", handleFocusOrVisible);
+    document.addEventListener("visibilitychange", handleFocusOrVisible);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        refreshLiveData();
+      }
+    }, 2000);
+
+    return () => {
+      window.removeEventListener("focus", handleFocusOrVisible);
+      document.removeEventListener("visibilitychange", handleFocusOrVisible);
+      window.clearInterval(intervalId);
+    };
+  }, [refreshLiveData]);
 
   // Show message with auto-dismiss
   const showMessage = (type: "success" | "error", text: string) => {
@@ -300,8 +345,21 @@ const Admin = () => {
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold">Admin Panel</h1>
-          <p className="text-xs text-muted-foreground">
-            RailSecurix Operations &amp; Behavioral Bot Detection Control Center
+          <p className="text-xs text-muted-foreground flex items-center gap-2">
+            <span>RailSecurix Operations &amp; Behavioral Bot Detection Control Center</span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              Auto-sync{lastUpdated ? ` · ${lastUpdated.toLocaleTimeString()}` : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() => refreshLiveData()}
+              disabled={isRefreshing}
+              title="Sync now"
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted-foreground hover:text-foreground transition disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${isRefreshing ? "animate-spin" : ""}`} />
+            </button>
           </p>
         </div>
         <div className="flex items-center gap-2 rounded-xl border bg-card px-3.5 py-2 shadow-xs">

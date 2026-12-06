@@ -8,6 +8,7 @@ const API_BASE = (import.meta.env.VITE_API_URL ? (import.meta.env.VITE_API_URL a
 
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const config: RequestInit = {
+    cache: 'no-store',
     ...options,
     headers: {
       'Content-Type': 'application/json',
