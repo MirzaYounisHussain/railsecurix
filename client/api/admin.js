@@ -63,13 +63,14 @@ export default async function handler(req, res) {
     }
 
     if (route === 'detection-status') {
-      const { setting, bannedUsers, logs } = await getAdminUsersAndDetection();
+      const { setting, users, bannedUsers, logs } = await getAdminUsersAndDetection();
       return res.status(200).json({
         enabled: setting.enabled,
         updatedAt: setting.updated_at,
         updatedBy: setting.updated_by,
         bannedCount: bannedUsers.length,
         bannedUsers,
+        users,
         logs,
       });
     }
@@ -97,7 +98,8 @@ export default async function handler(req, res) {
     if (route === 'unban') {
       if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
       const userId = Number(req.query?.id);
-      const updated = await unbanUserAccount(userId, adminUser.username || 'admin');
+      const usernameHint = String(body.username || req.query?.username || '').trim();
+      const updated = await unbanUserAccount(userId, adminUser.username || 'admin', usernameHint);
       if (!updated) {
         return res.status(404).json({ success: false, error: 'User not found' });
       }
@@ -183,6 +185,7 @@ export default async function handler(req, res) {
           const { data } = await supabase
             .from('active_sessions')
             .select('*')
+            .not('session_token', 'like', '__rs_%')
             .order('last_active', { ascending: false })
             .limit(50);
           return res.status(200).json(data || []);

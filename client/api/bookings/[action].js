@@ -4,7 +4,7 @@ import {
   getSupabaseClient,
   hashPassword,
 } from '../_supabase.js';
-import { isMemBanned } from '../_detector.js';
+import { getUserBanRecord } from '../_detector.js';
 import { normalizeQuota } from '../_data.js';
 
 const memoryUsedUtrs = new Set();
@@ -193,8 +193,9 @@ export default async function handler(req, res) {
     if (action === 'create') {
       const sessionToken = extractSessionToken(req);
       const user = sessionToken ? await resolveUserFromSession(sessionToken) : null;
-      if (user && (user.isBanned || isMemBanned(user.username))) {
-        const reason = user.bannedReason || isMemBanned(user.username)?.bannedReason || 'Automated script / bot activity detected.';
+      const userBan = user ? await getUserBanRecord(user.username) : null;
+      if (user && (user.isBanned || userBan)) {
+        const reason = user.bannedReason || userBan?.bannedReason || 'Automated script / bot activity detected.';
         return res.status(403).json({
           success: false,
           banned: true,

@@ -248,8 +248,8 @@ export const getAllBookings = async (): Promise<Booking[]> => {
         passengerCount: b.passenger_count || paxList.length || 1,
       };
     });
-  } catch {
-    return [];
+  } catch (err) {
+    throw err;
   }
 };
 

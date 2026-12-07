@@ -399,6 +399,7 @@ export const api = {
     updatedBy: string;
     bannedCount: number;
     bannedUsers: any[];
+    users?: any[];
     logs: any[];
   }> {
     return request(`/admin/detection/status?_t=${Date.now()}`);
@@ -421,8 +422,11 @@ export const api = {
     return request('/admin/detection/banned');
   },
 
-  async unbanAdminUser(userId: number): Promise<{ success: boolean; message: string; user: any }> {
-    return request(`/admin/users/${userId}/unban`, { method: 'POST' });
+  async unbanAdminUser(userId: number, username?: string): Promise<{ success: boolean; message: string; user: any }> {
+    return request(`/admin/users/${userId}/unban`, {
+      method: 'POST',
+      body: JSON.stringify(username ? { username } : {}),
+    });
   },
 
   async banAdminUser(userId: number, reason?: string): Promise<{ success: boolean; message: string; user: any }> {

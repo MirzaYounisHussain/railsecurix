@@ -16,7 +16,7 @@ import {
   clearSessionCookie,
   resolveUserFromSession,
 } from '../_supabase.js';
-import { isMemBanned } from '../_detector.js';
+import { getUserBanRecord } from '../_detector.js';
 
 // In-memory fallback for local dev / unconfigured Supabase
 const memoryOtps = new Map();
@@ -617,7 +617,7 @@ export default async function handler(req, res) {
           createdAt: '2026-09-17T04:50:36Z',
           isDemo: true,
         };
-        let testBanned = isMemBanned('testuser');
+        let testBanned = await getUserBanRecord('testuser');
         if (supabase) {
           try {
             const { data: seededTest } = await supabase
@@ -734,7 +734,7 @@ export default async function handler(req, res) {
       if (memoryUsers.has(uLower)) {
         const memUser = memoryUsers.get(uLower);
         if (memUser && verifyPassword(password, memUser.passwordHash)) {
-          const memBan = isMemBanned(memUser.username);
+          const memBan = await getUserBanRecord(memUser.username);
           if (memBan) {
             const reason = memBan.bannedReason || 'Automated script / bot activity detected.';
             clearSessionCookie(res);
@@ -770,7 +770,7 @@ export default async function handler(req, res) {
           .maybeSingle();
 
         if (dbUser && (dbUser.username || '').toLowerCase() === uLower && verifyPassword(password, dbUser.password_hash)) {
-          const memBan = isMemBanned(dbUser.username);
+          const memBan = await getUserBanRecord(dbUser.username);
           if (dbUser.is_banned || memBan) {
             const reason = dbUser.banned_reason || memBan?.bannedReason || 'Automated mouse-clicking / script behavior detected.';
             clearSessionCookie(res);
@@ -829,7 +829,7 @@ export default async function handler(req, res) {
 
       const user = await resolveUserFromSession(sessionToken);
       if (user) {
-        const memBan = isMemBanned(user.username);
+        const memBan = await getUserBanRecord(user.username);
         if (user.isBanned || memBan) {
           clearSessionCookie(res);
           return res.status(200).json({

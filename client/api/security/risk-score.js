@@ -3,7 +3,7 @@ import {
   evaluateSessionBehavior,
   getDetectionSetting,
   banUserAccount,
-  isMemBanned,
+  getUserBanRecord,
   getTelemetryState,
 } from '../_detector.js';
 
@@ -52,8 +52,9 @@ export default async function handler(req, res) {
     cache.click_history.push(...cookieClicks);
   }
 
-  if (user && (user.isBanned || isMemBanned(user.username))) {
-    const memBan = isMemBanned(user.username);
+  const userBan = user ? await getUserBanRecord(user.username) : null;
+  if (user && (user.isBanned || userBan)) {
+    const memBan = userBan;
     clearSessionCookie(res);
     return res.status(200).json({
       sessionToken: sessionToken || 'banned-session',

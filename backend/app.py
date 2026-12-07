@@ -2026,6 +2026,7 @@ def create_app():
     def api_admin_detection_status():
         setting = get_detection_setting()
         banned_users = get_banned_users()
+        all_users = get_all_users()
         logs = get_detection_logs(limit=40)
         return jsonify({
             'enabled': setting['enabled'],
@@ -2033,6 +2034,7 @@ def create_app():
             'updatedBy': setting['updated_by'],
             'bannedCount': len(banned_users),
             'bannedUsers': [_serialize_admin_user(u) for u in banned_users],
+            'users': [_serialize_admin_user(u) for u in all_users],
             'logs': logs
         })
 

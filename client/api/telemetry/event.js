@@ -3,7 +3,7 @@ import {
   evaluateSessionBehavior,
   getDetectionSetting,
   banUserAccount,
-  isMemBanned,
+  getUserBanRecord,
   getTelemetryState,
 } from '../_detector.js';
 
@@ -115,8 +115,9 @@ export default async function handler(req, res) {
   const secureFlag = isSecure ? '; Secure' : '';
 
   // Check if signed-in user is already banned
-  if (user && (user.isBanned || isMemBanned(user.username))) {
-    const memBan = isMemBanned(user.username);
+  const userBan = user ? await getUserBanRecord(user.username) : null;
+  if (user && (user.isBanned || userBan)) {
+    const memBan = userBan;
     res.setHeader('Set-Cookie', [
       `railsim_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`,
       `__rs_tel_win=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`,
